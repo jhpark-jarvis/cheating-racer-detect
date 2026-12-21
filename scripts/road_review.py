@@ -204,8 +204,7 @@ def analyze(path, output, models, *, start='0', end=None, tools=None, progress=l
         check_owner()
         for name in ('pixels.bgr', 'render.bgr'):
             local_path(stage/name).unlink()
-        if result['source_size'] != result['analysis_size']:
-            local_path(stage/'native.bgr').unlink()
+        local_path(stage/'native.bgr').unlink(missing_ok=True)
         with (stage/'analysis.json').open('x', encoding='utf8', newline='\n') as stream:
             json.dump(result, stream, ensure_ascii=False, allow_nan=False)
         local_path(source)
