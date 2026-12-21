@@ -90,17 +90,10 @@ def _render_window(stream, video, timeline, selected, first, rotation, stage, ob
     return frames, summaries, width, height, rendered
 
 
-def build(source, start, end, stage, observe, tools, source_hash):
-    """Same selected decoded pixels -> callback -> validated, owned review records."""
+def encode_preview(stage, rendered, width, height, timeline, selected, tools):
+    """Encode a bounded BGR window, then check the full decode and exact output clock."""
     from ..media import _full_decode, _probe, _profile, _timeline
 
-    video, timeline, selected, first, rotation = prepare(source, start, end, tools)
-    original = create_clip(source, start, end, stage/'original', tools)
-    if original['source']['sha256'] != source_hash:
-        raise AppError('INPUT_CHANGED', '처리 중 원본이 변경되었습니다.')
-    with pixel_window(source, tools, video, timeline, first, len(selected)) as stream:
-        frames, summaries, width, height, rendered = _render_window(
-            stream, video, timeline, selected, first, rotation, stage, observe, source_hash)
     denominator = timeline.time_base.denominator
     ticks = [(f.pts-selected[0].pts)*timeline.time_base.numerator for f in selected]
     last_ticks = selected[-1].duration*timeline.time_base.numerator
@@ -125,6 +118,19 @@ def build(source, start, end, stage, observe, tools, source_hash):
             or output_time.frames[-1].duration*output_time.time_base != Fraction(last_ticks, denominator)):
         raise AppError('OUTPUT_INVALID', '검토 영상의 프레임·시각·크기·길이가 일치하지 않습니다.')
     _full_decode(stage/'review.mp4', tools, 'OUTPUT_INVALID')
+    return ticks, denominator, last_ticks
+
+
+def build(source, start, end, stage, observe, tools, source_hash):
+    """Same selected decoded pixels -> callback -> validated, owned review records."""
+    video, timeline, selected, first, rotation = prepare(source, start, end, tools)
+    original = create_clip(source, start, end, stage/'original', tools)
+    if original['source']['sha256'] != source_hash:
+        raise AppError('INPUT_CHANGED', '처리 중 원본이 변경되었습니다.')
+    with pixel_window(source, tools, video, timeline, first, len(selected)) as stream:
+        frames, summaries, width, height, rendered = _render_window(
+            stream, video, timeline, selected, first, rotation, stage, observe, source_hash)
+    ticks, denominator, last_ticks = encode_preview(stage, rendered, width, height, timeline, selected, tools)
     mapping = [{'source_frame': f.report(), 'review_pts': t,
                 'review_time': str(Fraction(t, denominator)), 'evidence': s}
                for f, t, s in zip(frames, ticks, summaries)]
