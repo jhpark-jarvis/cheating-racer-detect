@@ -1,0 +1,137 @@
+"""Geometric hints, time limits, failures and actual MP4 transport. No external weights."""
+from fractions import Fraction
+from importlib.util import find_spec
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from cheating_racer_detect.analysis import DetectorBatch, DetectorObservation, LaneBatch, LaneSlot, Letterbox
+from cheating_racer_detect.errors import AppError
+from cheating_racer_detect.media import Frame as Tick, Timeline
+from cheating_racer_detect.tools import discover_tools
+from cheating_racer_detect.tracking import Box
+from scripts import road_review as road
+from scripts.road_cues import CrossingHints, section_x
+from tests import fixtures
+from tests.test_tracking import frame
+
+
+def lanes(source, gap=False):
+    points = tuple((48., float(i)*.8) if i != 49 or not gap else None for i in range(72))
+    slots = (LaneSlot(1, 'row', tuple(p is not None for p in points), points),
+             LaneSlot(2, 'row', (False,)*72, (None,)*72),
+             LaneSlot(0, 'column', (False,)*81, (None,)*81),
+             LaneSlot(3, 'column', (False,)*81, (None,)*81))
+    return LaneBatch(source, 'lane', 0, slots)
+
+
+class Hints(unittest.TestCase):
+    def test_section_uses_only_adjacent_anchors(self):
+        self.assertEqual(section_x([(1, 0), (3, 2)], 1), 2.)
+        self.assertIsNone(section_x([(1, 0), None, (3, 2)], 1))
+        self.assertIsNone(section_x([(1, 0), (3, 2)], 3))
+
+    def sequence(self, failure=None):
+        stream = CrossingHints()
+        result = []
+        for i, cx in enumerate([41, 41, 41, 47, 53, 53, 53, 53]):
+            source = frame(i if failure != 'skip' or i < 3 else i+1)
+            if failure == 'clock' and i >= 3:
+                source = frame(i, 510+i)
+            track = {'identity': [1, 2, 2 if failure == 'new' and i >= 3 else 1],
+                     'state': 'prediction_only' if failure == 'lost' and i == 3 else 'observed',
+                     'detection_bbox': [cx-12, 20, cx+12, 39.5]}
+            result.extend(stream.update(source, [track], lanes(source, failure == 'gap' and i == 3)))
+        return result
+
+    def test_stable_crossing_is_a_single_unknown_signal_hint(self):
+        event, = self.sequence()
+        self.assertEqual((event['direction'], event['source_ordinal'], event['signal']), ('right', 6, 'unknown'))
+
+    def test_missing_observation_or_clock_break_does_not_bridge(self):
+        for key in ('new', 'lost', 'gap', 'skip', 'clock'):
+            with self.subTest(key=key):
+                self.assertFalse(self.sequence(key))
+        with self.assertRaises(ValueError):
+            CrossingHints().update(frame(), [], lanes(frame(1)))
+
+    def test_bounded_span_uses_real_pts_with_offset(self):
+        clock = Timeline(Fraction(1, 30), tuple(Tick(i+50, 1) for i in range(150)))
+        start, end, ticks, first = road.span(clock, '0.1', None)
+        self.assertEqual((str(start), first, len(ticks), ticks[-1].pts), ('0.1', 3, 120, 172))
+        for bad in ('1e99999999', 'NaN', '-1', '9', '0.1'):
+            with self.assertRaises(AppError):
+                road.span(clock, '0.1', bad)
+        with self.assertRaises(AppError):
+            road.span(clock, '0', '5')
+
+    def test_resize_and_bounds(self):
+        self.assertEqual(road.resolution(1920, 1080), (960, 540))
+        self.assertEqual(road.resolution(1242, 376), (960, 290))
+        for pair in ((1920,1082),(2048,800),(8,600)):
+            with self.assertRaises(AppError):
+                road.resolution(*pair)
+
+    def test_exception_cancellation_and_source_change_never_publish(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder)/'test.mp4'
+            out = Path(folder)/'run'
+            path.write_bytes(b'owned')
+            for failure in (KeyboardInterrupt(), RuntimeError(), OSError()):
+                with patch.object(road, 'build', side_effect=failure), self.assertRaises(type(failure)):
+                    road.analyze(path,out,None,tools=True)
+                self.assertEqual(list(Path(folder).iterdir()), [path])
+
+            def changed(source, stage, *args):
+                for name in ('render.bgr', 'pixels.bgr'):
+                    (stage/name).touch()
+                source.write_bytes(b'changed')
+                return {}
+            with patch.object(road, 'build', side_effect=changed), self.assertRaises(AppError) as error:
+                road.analyze(path,out,None,tools=True)
+            self.assertEqual(error.exception.code, 'INPUT_CHANGED')
+            self.assertFalse(out.exists())
+
+
+class Scripted:
+    model_id = 'detector'
+    lane_id = 'lane'
+    device = 'fixture'
+
+    def detect(self, source, image):
+        assert not image.flags.writeable
+        return DetectorBatch(source, (DetectorObservation(0, 2, Box(31,16,61,40), .9, self.model_id),),
+                             Letterbox(source.width,source.height),self.model_id)
+
+    def boundaries(self, source, pixels):
+        return lanes(source)
+
+
+try:
+    TOOLS = discover_tools()
+except AppError:
+    TOOLS = None
+
+
+@unittest.skipUnless(TOOLS and find_spec('cv2') and find_spec('numpy'), 'requires local FFmpeg and tracking')
+class Native(unittest.TestCase):
+    def test_selected_vfr_interval_and_output_recovery(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            paths = fixtures.generate(TOOLS,root/'fixtures')
+            source, out = paths['vfr'],root/'out'
+            before = fixtures.sha256(source)
+            with self.assertRaises(AppError):
+                road.analyze(paths['rotation90'],out,Scripted())
+            result = road.analyze(source,out,Scripted(),start='0.05',end='1.01')
+            self.assertEqual([row['ordinal'] for row in result['frames']], [1,2,3,4,5])
+            self.assertEqual(fixtures.timestamps(TOOLS,out/'review.mp4'), [0.,.2,.5,.6,.9])
+            self.assertEqual(result['counts']['observed'], 5)
+            self.assertEqual(result['counts']['tracks'], 1)
+            self.assertEqual(result['signal'], 'unknown')
+            self.assertTrue((out/'original/clip.mp4').is_file())
+            self.assertFalse(list(out.glob('*.bgr')))
+            with self.assertRaises(AppError):
+                road.analyze(source,out,Scripted())
+            self.assertEqual(fixtures.sha256(source),before)
