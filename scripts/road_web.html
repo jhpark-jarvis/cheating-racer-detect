@@ -38,6 +38,14 @@ video{display:block;width:100%;background:#102433;border-radius:8px;margin-botto
 select{color:#123447;font:inherit;border:1px solid #bccdd6;border-radius:7px;background:white;width:100%;padding:10px;margin-bottom:10px}
 canvas{width:100%;display:block;border-radius:7px;background:#122a3a}
 #frameNote{font-variant-numeric:tabular-nums;display:block;margin-top:8px}
+#light{grid-column:1/-1;background:#f5f8fa;border-radius:10px;padding:14px 16px}
+#light h2{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:4px}
+#lightState{font-size:14px;border-radius:6px;color:#425564;background:#e5ebef;padding:3px 9px}
+#lightState[data-found]{color:#804400;background:#ffe7b7}
+#pulses{display:flex;flex-wrap:wrap;gap:7px}
+#pulses button{font-size:14px;font-variant-numeric:tabular-nums;padding:7px 11px;background:white;border:1px solid #ccd9df;margin-top:9px}
+#pulses button[aria-pressed=true]{color:#603400;background:#ffe7b7;border-color:#bd7400}
+#light small{display:block;margin-top:6px}
 #title{overflow-wrap:anywhere;word-break:break-all}
 @media(max-width:700px){#focus{grid-template-columns:1fr}}
 footer{font-size:13px;color:#546b7c;margin-top:24px}
@@ -49,7 +57,7 @@ footer{font-size:13px;color:#546b7c;margin-top:24px}
 <b>CRD</b> 주행 영상 검토 <span>LOCAL · __DEVICE__ · __MODE__</span></div></header>
 <main>
 <h1>차량과 차선을 한 화면에서 확인하세요</h1>
-<p id="guide">선택한 구간을 이 PC에서 분석합니다. 초록색 상자는 추적 중인 차량, 노란 점은 차선 모델의 관측입니다.</p>
+<p id="guide">선택한 구간을 이 PC에서 분석합니다. 초록색 상자는 차량, 노란 점은 차선입니다. 차량을 선택해 주황색 점멸 구간을 확인하세요.</p>
 <form id="form">
 <label id="drop">
 <svg width="34" height="34" viewBox="0 0 32 32" stroke="currentColor" fill="none" stroke-width="2" aria-hidden="true"><path d="M16 23V4M9 11L16 4L23 11M4 20V28H28V20"/></svg>
@@ -79,11 +87,17 @@ footer{font-size:13px;color:#546b7c;margin-top:24px}
 <small id="frameNote"></small>
 </div>
 <div><canvas width="560" height="256" id="crop" aria-label="선택한 차량의 관측 영역"></canvas>
-<small>검토 영상에서 확대한 화면입니다. 추적이 끊기면 빈 화면으로 표시합니다.</small></div>
+<small>확대 화면의 주황색 원은 원본에서 관측한 빛의 위치입니다. 추적이 끊기면 화면이 비워집니다.</small></div>
+<div id="light">
+<h2>방향지시등 후보 <span id="lightState"></span></h2>
+<div id="lightNote"></div>
+<div id="pulses" aria-label="원본 시각별 점멸 구간"></div>
+<small>선택 차량의 전체 분석 구간 기준입니다. 화면 좌우는 차량의 실제 방향과 다를 수 있습니다. 반사광이 섞이거나 적색 신호를 놓칠 수 있어 미점등 여부는 판정하지 않습니다.</small>
+</div>
 </div>
 <h2>상대 위치 변화</h2>
 <div id="marks"></div>
-<p id="hintNote">차량 중심이 모델 경계 반대편에 연속 관측된 시각입니다. 클릭하면 해당 차량을 선택하고 최대 3초 전부터 재생합니다. 자차 이동·추적 오류가 섞일 수 있으며 방향지시등 상태는 판정 불가입니다.</p>
+<p id="hintNote">경계 통과 시점까지 최대 4초 동안 같은 차량에서 관측한 점멸만 표시합니다. 버튼을 누르면 해당 차량을 선택하고 통과 전부터 재생합니다. 자차 이동과 추적 오류가 섞일 수 있습니다.</p>
 <div class="actions"><a id="review" download="review.mp4">검토 영상 저장</a><a id="clip" download="clip.mp4">표시 없는 클립 저장</a><a id="report" download="analysis.json">관측 JSON 저장</a><button id="clear">결과 닫기</button></div>
 </section>
 <footer>개인 비상업 연구용 · YOLOX-s<span id="laneModel"> / UFLDv2</span> · 영상은 로컬 서버에서 처리하고 응답 후 임시 파일을 정리합니다. 저장할 결과는 창을 닫기 전에 내려받으세요.</footer>
@@ -93,7 +107,7 @@ const $ = id => document.getElementById(id)
 const tracksOnly = __TRACKS_ONLY__
 if(tracksOnly){
   document.querySelector('h1').textContent='차량 추적 결과를 확인하세요'
-  $('guide').textContent='차량 추적 전용 모드입니다. 차선과 경계 통과 시점은 분석하지 않습니다.'
+  $('guide').textContent='차량 추적과 주황색 점멸을 검토합니다. 차선과 경계 통과 시점은 분석하지 않습니다.'
   $('video').setAttribute('aria-label','차량 추적 영상')
   $('laneModel').hidden=true
   $('hintNote').hidden=true
@@ -102,10 +116,43 @@ const auth = {'X-Review-Token':'__TOKEN__'}
 let file, running=false, urls=[]
 const video=$('video'), canvas=$('crop'), ctx=canvas.getContext('2d')
 let selectedFrames=[], callback, shownTime
+const states={left_blink_candidate:'화면 왼쪽',right_blink_candidate:'화면 오른쪽',
+  both_blink_candidate:'양쪽 동시',unknown:'판정 보류'}
+const reasons={too_small:'차량이 작아 발광 위치를 구분하기 어렵습니다.',short_run:'연속 관측 시간이 짧습니다.',
+  dark:'차량 영역이 어둡습니다.',diffuse:'넓은 영역에서 색이 감지됐습니다.',
+  competing:'한쪽에 여러 광원이 있습니다.',overlap:'다른 차량과 겹칩니다.',
+  mixed_sides:'양쪽 점멸 시각이 일치하지 않습니다.',light_change:'차량 전체 밝기가 급변했습니다.',
+  no_repeat:'같은 위치에서 반복되는 주황색 점멸을 확인하지 못했습니다.'}
+function intervals(item){
+  return Object.entries(item?.pulses||{}).flatMap(([side,list])=>
+    list.map(([a,b])=>({side,start:seconds(a),end:seconds(b)}))).sort((a,b)=>a.start-b.start)
+}
+function showLight(item,origin){
+  const found=item && item.state!=='unknown'
+  $('lightState').textContent=states[item?.state]||states.unknown
+  $('lightState').toggleAttribute('data-found',!!found)
+  $('pulses').replaceChildren()
+  const events=intervals(item)
+  $('lightNote').textContent=found?'원본 시각을 누르면 해당 점멸에서 일시 정지합니다.':
+    reasons[item?.reason]||'분석할 관측이 없습니다.'
+  for(const {side,start,end} of events){
+    const button=document.createElement('button')
+    button.textContent=(side==='left'?'좌 ':'우 ')+(origin+start).toFixed(2)+'–'+(origin+end).toFixed(2)+'초'
+    button.dataset.start=start
+    button.dataset.end=end
+    button.onclick=()=>{video.pause();video.currentTime=(start+end)/2}
+    $('pulses').append(button)
+  }
+}
 function drawFocus(time){
   ctx.clearRect(0,0,canvas.width,canvas.height)
-  const sample=selectedFrames.find(item=>Math.abs(item.time-time)<0.000002)
-  if(!sample || video.seeking || video.readyState<2){
+  const sample=!video.seeking && video.readyState>=2 &&
+    selectedFrames.find(item=>Math.abs(item.time-time)<0.000002)
+  for(const button of $('pulses').children){
+    const active=sample && time+0.000002>=+button.dataset.start && time+0.000002<+button.dataset.end
+    button.setAttribute('aria-pressed',String(!!active))
+  }
+  if(!sample){
     $('frameNote').textContent='현재 프레임에서 선택 차량 관측 없음'
     return
   }
@@ -113,6 +160,14 @@ function drawFocus(time){
   const scale=Math.min(canvas.width/(right-x),canvas.height/(bottom-y))
   const w=(right-x)*scale,h=(bottom-y)*scale
   ctx.drawImage(video,x,y+32,right-x,bottom-y,(canvas.width-w)/2,(canvas.height-h)/2,w,h)
+  for(const side of ['left','right']){
+    const spot=sample.amber?.[side]
+    if(!spot)continue
+    ctx.beginPath()
+    ctx.arc((canvas.width-w)/2+spot.center[0]*w,(canvas.height-h)/2+spot.center[1]*h,13,0,2*Math.PI)
+    ctx.lineWidth=5;ctx.strokeStyle='#492600';ctx.stroke()
+    ctx.lineWidth=3;ctx.strokeStyle='#ffb52e';ctx.stroke()
+  }
   $('frameNote').textContent='원본 '+sample.source.toFixed(3)+'초 · 프레임 '+sample.ordinal+
     ' · 관측 '+Math.round(right-x)+' × '+Math.round(bottom-y)+' px'
 }
@@ -128,22 +183,31 @@ video.onloadeddata=()=>{
 }
 function focusTracks(data){
   if(!video.requestVideoFrameCallback)return
+  const lights=new Map((data.indicators||[]).map(item=>[item.identity.join('/'),item]))
+  const origin=(data.frames[0].source_pts-data.source_first_pts)*seconds(data.source_time_base)
   const tracks=new Map()
   for(const row of data.frames){
+    const amber=new Map((row.amber||[]).map(item=>[item.identity.join('/'),item]))
     for(const track of row.observed){
       const id=track.identity.join('/')
       if(!tracks.has(id))tracks.set(id,[])
       const [x,y,right,bottom]=track.detection_bbox
-      tracks.get(id).push({ordinal:row.ordinal,box:track.detection_bbox,time:seconds(row.review_time),
+      tracks.get(id).push({ordinal:row.ordinal,box:track.detection_bbox,time:seconds(row.review_time),amber:amber.get(id),
         source:(row.source_pts-data.source_first_pts)*seconds(data.source_time_base),area:(right-x)*(bottom-y)})
     }
   }
   if(!tracks.size)return
   const menu=$('vehicle')
-  for(const [id,rows] of [...tracks].sort((a,b)=>b[1].length-a[1].length)){
-    menu.add(new Option('#'+id.split('/')[2]+' · '+rows.length+'프레임 · '+rows[0].source.toFixed(2)+'초부터',id))
+  const found=id=>lights.has(id) && lights.get(id).state!=='unknown'
+  for(const [id,rows] of [...tracks].sort((a,b)=>found(b[0])-found(a[0])||b[1].length-a[1].length)){
+    const label=found(id)?' · '+states[lights.get(id).state]+' 점멸':''
+    menu.add(new Option('#'+id.split('/')[2]+' · '+rows.length+'프레임 · '+rows[0].source.toFixed(2)+'초부터'+label,id))
   }
-  menu.onchange=()=>{selectedFrames=tracks.get(menu.value);drawFocus(shownTime)}
+  menu.onchange=()=>{
+    selectedFrames=tracks.get(menu.value)
+    showLight(lights.get(menu.value),origin)
+    drawFocus(shownTime)
+  }
   menu.onchange()
   $('jump').onclick=()=>{
     const best=selectedFrames.reduce((a,b)=>a.area>=b.area?a:b)
@@ -163,6 +227,7 @@ function clearResult(){
   callback=shownTime=undefined
   selectedFrames=[]
   $('vehicle').replaceChildren()
+  $('pulses').replaceChildren()
   $('vehicle').onchange=$('jump').onclick=null
   $('focus').hidden=true
   drawFocus()
@@ -219,11 +284,15 @@ async function show(response){
   $('title').textContent=file.name+' · '+data.start+'–'+data.end+'초'
   if(tracksOnly){
     $('lane_frames').textContent='미실행'
-    $('marks').textContent='차선 분석을 생략했습니다. 방향지시등 상태는 판정 불가입니다.'
+    $('marks').textContent='차선 분석을 생략했습니다.'
   }else if(!data.hints.length)$('marks').textContent='이 구간에는 표시할 경계 통과 시점이 없습니다.'
   for(const hint of data.hints){
     const button=document.createElement('button')
     button.textContent=seconds(hint.source_time).toFixed(2)+'초 · #'+hint.identity[2]+(hint.direction==='left'?' 왼쪽':' 오른쪽')
+    const pulses=intervals(hint.indicator)
+    button.textContent+=hint.indicator && hint.indicator.state!=='unknown'?
+      ' · '+states[hint.indicator.state]+' 점멸 '+Math.max(...Object.values(hint.indicator.pulses).map(x=>x.length))+'회':
+      ' · 점멸 판정 보류'
     if(hint.rejected_ordinal!==undefined)button.textContent+=' · 경계 급변 1프레임 제외'
     button.onclick=()=>{
       const id=hint.identity.join('/')
@@ -232,7 +301,7 @@ async function show(response){
         menu.value=id
         menu.onchange()
       }
-      video.currentTime=Math.max(0,seconds(hint.review_time)-3)
+      video.currentTime=Math.max(0,Math.min(seconds(hint.review_time)-3,(pulses[0]?.start??Infinity)-.25))
       video.play().catch(()=>status('재생 버튼을 눌러 해당 구간을 확인하세요.'))
     }
     $('marks').append(button)
