@@ -34,10 +34,16 @@ def interval(start, end):
 
 def timestamp_expression(ticks):
     """Integer output PTS lookup, not an assumed frame rate or decimal seconds."""
-    expression = str(ticks[-1])
-    for index in reversed(range(len(ticks)-1)):
-        expression = f'if(eq(N,{index}),{ticks[index]},{expression})'
-    return expression
+    # A linear chain hits FFmpeg's expression nesting limit before 120 frames.
+    def lookup(lo, hi):
+        if hi-lo == 1:
+            return str(ticks[lo])
+        middle = (lo+hi)//2
+        return f'if(lt(N,{middle}),{lookup(lo, middle)},{lookup(middle, hi)})'
+
+    if not ticks:
+        raise ValueError('empty preview clock')
+    return lookup(0, len(ticks))
 
 
 def prepare(source, start, end, tools):

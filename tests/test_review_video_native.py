@@ -56,6 +56,23 @@ class ActualMedia(unittest.TestCase):
     def tearDownClass(cls):
         cls.directory.cleanup()
 
+    def test_full_120_frame_vfr_expression_and_decode(self):
+        from cheating_racer_detect.media import Frame, Timeline
+        frames = []
+        pts = 870
+        for i in range(120):
+            duration = (33, 42, 67)[i % 3]
+            frames.append(Frame(pts, duration))
+            pts += duration
+        clock = Timeline(Fraction(1, 1000), tuple(frames))
+        with tempfile.TemporaryDirectory(dir=self.root) as folder:
+            stage = Path(folder)
+            raw = stage/'frames.bgr'
+            raw.write_bytes(bytes(120*64*48*3))
+            ticks, denominator, last = video.encode_preview(stage, raw, 64, 48, clock, frames, TOOLS)
+            self.assertEqual(ticks, [f.pts-870 for f in frames])
+            self.assertEqual((denominator, last), (1000, 67))
+
     def test_six_profiles_exact_pts_pixels_and_original_clip(self):
         import numpy as np
         for name in ('cfr', 'vfr', 'offset', 'rotation90', 'rotation180', 'rotation270'):

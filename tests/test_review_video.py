@@ -137,7 +137,9 @@ class Transaction(unittest.TestCase):
 
     def test_timestamp_lookup_uses_exact_ticks(self):
         self.assertEqual(video.timestamp_expression([0]), '0')
-        self.assertEqual(video.timestamp_expression([0, 3072, 7168]), 'if(eq(N,0),0,if(eq(N,1),3072,7168))')
+        self.assertEqual(video.timestamp_expression([0, 3072, 7168]), 'if(lt(N,1),0,if(lt(N,2),3072,7168))')
+        with self.assertRaises(ValueError):
+            video.timestamp_expression([])
         self.assertEqual(video.interval(Decimal('.1'), Decimal('.2')), (Decimal('.1'), Decimal('.2')))
 
 
