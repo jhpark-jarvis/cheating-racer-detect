@@ -1,0 +1,257 @@
+<!doctype html>
+<html lang="ko">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>주행 영상 검토 · CRD</title>
+<style nonce="__NONCE__">
+*{box-sizing:border-box}
+body{margin:0;background:#f2f5f8;color:#122a3a;font:15px/1.55 "Malgun Gothic",sans-serif;word-break:keep-all}
+header{background:#122a3a;color:white}
+header div,main{width:min(1080px,92%);margin:auto}
+header div{height:66px;display:flex;align-items:center;gap:12px}
+header b{font:800 23px Arial;letter-spacing:1px}
+header span{margin-left:auto;color:#98f1c8;font:600 13px monospace}
+main{padding:38px 0 48px}h1,h2,p{margin:0 0 12px}h1{font-size:29px;letter-spacing:-1px}h2{font-size:17px}
+p,small{color:#536879}small{font-size:13px}
+section,form{background:white;border:1px solid #dce4ea;border-radius:14px;padding:24px;margin-top:20px}
+form{display:grid;grid-template-columns:1.25fr 1fr;gap:22px}
+#drop{display:grid;place-content:center;background:#f3faf8;border:1px dashed #539688;border-radius:10px;cursor:pointer;text-align:center;padding:26px 12px;overflow-wrap:anywhere;min-height:190px}
+#drop:hover,#drop:focus-within,#drop.drag{outline:2px solid #0d7968}
+#drop svg{margin:0 auto 12px;color:#0b7969}#file{position:absolute;opacity:0;width:1px;height:1px}
+#name{max-width:400px;word-break:break-all;color:#096653;font-size:17px;margin:0 auto 6px}
+.times,.actions,.metrics{display:flex;gap:12px;flex-wrap:wrap}
+.times label{flex:1;min-width:110px;font-weight:bold}
+input[type=number]{font:16px monospace;color:#112938;border:1px solid #c2cfd7;border-radius:7px;padding:12px;width:100%;margin:7px 0}
+button,a{display:inline-block;font:inherit;font-weight:700;border:none;border-radius:7px;text-decoration:none;cursor:pointer;background:#e7f1f3;color:#0e4555;padding:10px 15px}
+button:hover,a:hover{filter:brightness(.93)}
+#go{margin-top:18px;background:#086b5c;color:white;width:100%;padding:13px}
+button:disabled{cursor:default;opacity:.52}
+#status{padding:15px 0 0;color:#355965}
+#status.error{color:#a12432}
+progress{width:100%;height:11px;accent-color:#0b7969}
+video{display:block;width:100%;background:#102433;border-radius:8px;margin-bottom:20px;max-height:60vh}
+.metrics{margin-bottom:16px}
+.metrics div{flex:1;background:#f1f5f8;padding:12px;border-radius:8px;min-width:118px}
+.metrics b{display:block;font-size:21px}
+#marks{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:14px}
+#focus{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);align-items:center;gap:18px;border-block:1px solid #e1e9ef;padding:18px 0;margin-bottom:22px}
+select{color:#123447;font:inherit;border:1px solid #bccdd6;border-radius:7px;background:white;width:100%;padding:10px;margin-bottom:10px}
+canvas{width:100%;display:block;border-radius:7px;background:#122a3a}
+#frameNote{font-variant-numeric:tabular-nums;display:block;margin-top:8px}
+#title{overflow-wrap:anywhere;word-break:break-all}
+@media(max-width:700px){#focus{grid-template-columns:1fr}}
+footer{font-size:13px;color:#546b7c;margin-top:24px}
+[hidden]{display:none!important}
+@media(max-width:700px){form{grid-template-columns:1fr}section,form{padding:16px}main{padding-top:24px}h1{font-size:24px}#drop{min-height:144px}}
+</style>
+<header><div>
+<svg width="34" height="34" viewBox="0 0 34 34" fill="none" stroke="#98f1c8" stroke-width="2.5" aria-hidden="true"><path d="M5 29L13 5M29 29L21 5M17 6V11M17 15V20M17 24V30"/></svg>
+<b>CRD</b> 주행 영상 검토 <span>LOCAL · __DEVICE__</span></div></header>
+<main>
+<h1>차량과 차선을 한 화면에서 확인하세요</h1>
+<p>선택한 구간을 이 PC에서 분석합니다. 초록색 상자는 추적 중인 차량, 노란 점은 차선 모델의 관측입니다.</p>
+<form id="form">
+<label id="drop">
+<svg width="34" height="34" viewBox="0 0 32 32" stroke="currentColor" fill="none" stroke-width="2" aria-hidden="true"><path d="M16 23V4M9 11L16 4L23 11M4 20V28H28V20"/></svg>
+<strong id="name">MP4 선택 또는 여기로 끌어놓기</strong>
+<small id="detail">H.264 · 최대 1920×1080 · 128 MiB</small>
+<input id="file" type="file" accept=".mp4,video/mp4" aria-label="주행 영상 선택">
+</label>
+<div><div class="times">
+<label>시작 (초)<input id="start" type="number" value="0" min="0" step="any" required></label>
+<label>끝 (초)<input id="end" type="number" placeholder="자동" min="0" step="any"></label></div>
+<small>끝을 비우면 시작 지점부터 최대 120프레임을 분석합니다. 30fps 영상은 약 4초입니다.</small>
+<button id="go" disabled>분석 시작</button></div>
+</form>
+<div role="status" id="status" aria-live="polite"></div>
+<progress hidden id="progress" max="120"></progress>
+<section id="results" hidden>
+<h2 id="title">분석 결과</h2>
+<video id="video" controls playsinline preload="auto" aria-label="차량과 차선 관측 영상"></video>
+<div class="metrics">
+<div>분석 프레임<b id="frames"></b></div><div>차량 검출 누계<b id="detections"></b></div>
+<div>추적 ID 수<b id="tracks"></b></div><div>차선 점이 있는 프레임<b id="lane_frames"></b></div>
+</div>
+<div id="focus" hidden>
+<div><h2>차량별 확대 검토</h2>
+<select id="vehicle" aria-label="관측 차량 선택"></select>
+<button id="jump">가장 크게 보이는 시점</button>
+<small id="frameNote"></small>
+</div>
+<div><canvas width="560" height="256" id="crop" aria-label="선택한 차량의 관측 영역"></canvas>
+<small>검토 영상에서 확대한 화면입니다. 추적이 끊기면 빈 화면으로 표시합니다.</small></div>
+</div>
+<h2>상대 위치 변화</h2>
+<div id="marks"></div>
+<p>차량 중심이 모델의 차선 경계를 넘은 것처럼 보이는 시점입니다. 자차 이동이나 추적 오류도 포함될 수 있습니다. 방향지시등 상태는 판정 불가입니다.</p>
+<div class="actions"><a id="review" download="review.mp4">검토 영상 저장</a><a id="clip" download="clip.mp4">표시 없는 클립 저장</a><a id="report" download="analysis.json">관측 JSON 저장</a><button id="clear">결과 닫기</button></div>
+</section>
+<footer>개인 비상업 연구용 · YOLOX-s / UFLDv2 · 영상은 로컬 서버에서 처리하고 응답 후 임시 파일을 정리합니다. 저장할 결과는 창을 닫기 전에 내려받으세요.</footer>
+</main>
+<script nonce="__NONCE__">
+const $ = id => document.getElementById(id)
+const auth = {'X-Review-Token':'__TOKEN__'}
+let file, running=false, urls=[]
+const video=$('video'), canvas=$('crop'), ctx=canvas.getContext('2d')
+let selectedFrames=[], callback, shownTime
+function drawFocus(time){
+  ctx.clearRect(0,0,canvas.width,canvas.height)
+  const sample=selectedFrames.find(item=>Math.abs(item.time-time)<0.000002)
+  if(!sample || video.seeking || video.readyState<2){
+    $('frameNote').textContent='현재 프레임에서 선택 차량 관측 없음'
+    return
+  }
+  const [x,y,right,bottom]=sample.box
+  const scale=Math.min(canvas.width/(right-x),canvas.height/(bottom-y))
+  const w=(right-x)*scale,h=(bottom-y)*scale
+  ctx.drawImage(video,x,y+32,right-x,bottom-y,(canvas.width-w)/2,(canvas.height-h)/2,w,h)
+  $('frameNote').textContent='원본 '+sample.source.toFixed(3)+'초 · 프레임 '+sample.ordinal+
+    ' · 관측 '+Math.round(right-x)+' × '+Math.round(bottom-y)+' px'
+}
+function watchFrame(_,metadata){
+  shownTime=metadata.mediaTime
+  drawFocus(shownTime)
+  callback=video.requestVideoFrameCallback(watchFrame)
+}
+video.onseeking=()=>{shownTime=undefined;drawFocus()}
+video.onseeked=()=>drawFocus(shownTime)
+video.onloadeddata=()=>{
+  if(video.currentTime===0 && !video.seeking){shownTime=0;drawFocus(0)}
+}
+function focusTracks(data){
+  if(!video.requestVideoFrameCallback)return
+  const tracks=new Map()
+  for(const row of data.frames){
+    for(const track of row.observed){
+      const id=track.identity.join('/')
+      if(!tracks.has(id))tracks.set(id,[])
+      const [x,y,right,bottom]=track.detection_bbox
+      tracks.get(id).push({ordinal:row.ordinal,box:track.detection_bbox,time:seconds(row.review_time),
+        source:(row.source_pts-data.source_first_pts)*seconds(data.source_time_base),area:(right-x)*(bottom-y)})
+    }
+  }
+  if(!tracks.size)return
+  const menu=$('vehicle')
+  for(const [id,rows] of [...tracks].sort((a,b)=>b[1].length-a[1].length)){
+    menu.add(new Option('#'+id.split('/')[2]+' · '+rows.length+'프레임 · '+rows[0].source.toFixed(2)+'초부터',id))
+  }
+  menu.onchange=()=>{selectedFrames=tracks.get(menu.value);drawFocus(shownTime)}
+  menu.onchange()
+  $('jump').onclick=()=>{
+    const best=selectedFrames.reduce((a,b)=>a.area>=b.area?a:b)
+    video.pause()
+    video.currentTime=best.time
+  }
+  $('focus').hidden=false
+  callback=video.requestVideoFrameCallback(watchFrame)
+}
+function status(text, error=false) {
+  $('status').textContent=text
+  $('status').className=error?'error':''
+}
+function clearResult(){
+  $('results').hidden=true
+  if(callback!==undefined)video.cancelVideoFrameCallback(callback)
+  callback=shownTime=undefined
+  selectedFrames=[]
+  $('vehicle').replaceChildren()
+  $('vehicle').onchange=$('jump').onclick=null
+  $('focus').hidden=true
+  drawFocus()
+  $('video').pause()
+  $('video').removeAttribute('src')
+  $('video').load()
+  urls.forEach(url=>URL.revokeObjectURL(url))
+  urls=[]
+  $('marks').replaceChildren()
+  status('')
+}
+function choose(next){
+  if(running || !next)return
+  clearResult()
+  file=undefined
+  $('go').disabled=true
+  $('name').textContent=next.name
+  $('detail').textContent=(next.size/1048576).toFixed(1)+' MiB · 다른 파일 선택'
+  if(!next.size || next.size>128*1048576 || !/\.mp4$/i.test(next.name)){
+    status('128 MiB 이하의 MP4 파일을 선택하세요.',true)
+    return
+  }
+  file=next
+  $('go').disabled=false
+}
+$('file').onchange=e=>choose(e.target.files[0])
+$('drop').ondragover=e=>{e.preventDefault();$('drop').classList.add('drag')}
+$('drop').ondragleave=()=>$('drop').classList.remove('drag')
+$('drop').ondrop=e=>{e.preventDefault();$('drop').classList.remove('drag');choose(e.dataTransfer.files[0])}
+$('clear').onclick=clearResult
+function bind(id,blob){
+  const url=URL.createObjectURL(blob)
+  urls.push(url)
+  $(id).href=url
+  return url
+}
+function seconds(value){
+  const [n,d=1]=value.split('/').map(Number)
+  return n/d
+}
+async function show(response){
+  const blob=await response.blob()
+  const split=Number(response.headers.get('X-Report-Length'))
+  const end=split+Number(response.headers.get('X-Review-Length'))
+  if(!(split>0 && end>split && end<blob.size))throw Error('응답 크기를 확인할 수 없습니다.')
+  const report=blob.slice(0,split,'application/json')
+  const data=JSON.parse(await report.text())
+  bind('report',report)
+  bind('clip',blob.slice(end,blob.size,'video/mp4'))
+  $('video').src=bind('review',blob.slice(split,end,'video/mp4'))
+  focusTracks(data)
+  for(const key of ['frames','detections','tracks','lane_frames'])$(key).textContent=data.counts[key]
+  $('title').textContent=file.name+' · '+data.start+'–'+data.end+'초'
+  if(!data.hints.length)$('marks').textContent='이 구간에는 표시할 경계 통과 시점이 없습니다.'
+  for(const hint of data.hints){
+    const button=document.createElement('button')
+    button.textContent=seconds(hint.source_time).toFixed(2)+'초 · #'+hint.identity[2]+(hint.direction==='left'?' 왼쪽':' 오른쪽')
+    button.onclick=()=>{$('video').currentTime=Math.max(0,seconds(hint.review_time)-1);$('video').play()}
+    $('marks').append(button)
+  }
+  $('results').hidden=false
+  status('분석 완료 · 검토 영상과 원본 시각을 대조했습니다.')
+  $('results').scrollIntoView({block:'start'})
+}
+$('form').onsubmit=async e=>{
+  e.preventDefault()
+  if(!file||running)return
+  const start=$('start').value, end=$('end').value
+  if(end && Number(end)<=Number(start))return status('끝을 시작보다 크게 입력하세요.',true)
+  clearResult()
+  running=true
+  for(const el of $('form').elements)el.disabled=true
+  status('영상과 모델을 준비하고 있습니다.')
+  $('progress').hidden=false
+  $('progress').removeAttribute('value')
+  const timer=setInterval(async()=>{
+    try{
+      const [i,n]=await (await fetch('/progress',{headers:auth})).json()
+      if(running && n){
+        $('progress').max=n
+        $('progress').value=i
+        status(i===n?'검토 영상 인코딩과 시간축 검사 중':'차량과 차선 분석 중 · '+i+' / '+n+'프레임')
+      }
+    }catch{}
+  },1000)
+  try{
+    const response=await fetch('/analyze?start='+encodeURIComponent(start)+'&end='+encodeURIComponent(end),
+      {method:'POST',headers:{...auth,'Content-Type':'application/octet-stream'},body:file})
+    if(!response.ok)throw Error(await response.json())
+    await show(response)
+  }catch(err){clearResult();status(err.message||'분석에 실패했습니다. 다시 시도하세요.',true)}
+  finally{
+    clearInterval(timer)
+    $('progress').hidden=true
+    running=false
+    for(const el of $('form').elements)el.disabled=false
+  }
+}
+</script>
+</html>
