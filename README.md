@@ -6,7 +6,7 @@
 
 ## Abstract
 
-긴 주행 영상에서 차선 변경과 방향지시등 관측을 연결해 사람이 검토할 구간을 찾습니다. 핵심은 같은 차량의 연속 관측, 정확한 원본 시간축, 관측 불능의 구분입니다. Windows 클립 CLI와 모델 독립 탐지·추적·검토 API, 입력 주입형 사건 엔진, 검증 가능한 후보 내보내기를 제공합니다. 자동 사건 판정과 실주행 정확도는 미검증입니다.
+긴 주행 영상에서 차선 변경과 방향지시등 관측을 연결해 사람이 검토할 구간을 찾습니다. Windows의 [실도로 검토 도구](scripts/road_review.py)는 MP4에서 차량과 차선을 자동으로 추정하고 원본 시각이 표시된 검토 영상을 만듭니다. 별도의 사건 엔진은 명시된 관측을 재생하고 후보 묶음을 검증합니다. 자동 차선 변경·방향지시등 판정의 실주행 정확도는 미검증입니다.
 
 **Keywords** — dashcam · variable frame rate · multi-object tracking · temporal observation · human review
 
@@ -25,10 +25,10 @@
 | 기술 | 역할 | 현재 상태 |
 | --- | --- | --- |
 | Python 3.13 | CLI·계약·작업 제어·원본/파생 결과 기록 | 기본 패키지의 외부 의존성 없음 |
-| FFmpeg / ffprobe | 컨테이너·PTS·디코딩·H.264/AAC 클립·검토 MP4 | 합성 미디어 검증 |
+| FFmpeg / ffprobe | 컨테이너·PTS·디코딩·H.264/AAC 클립·검토 MP4 | 합성 영상·KITTI 재구성 영상 검증 |
 | NumPy / OpenCV | 가변 dt 운동 모델·관측 연결·오버레이 | `tracking` 선택 의존성 |
-| PyTorch / YOLOX-s | 차량 탐지 후보 | 로컬 실험·최종 모델 미정 |
-| UFLDv2 / RVLD | 프레임별 차선·시간 문맥 연구 | 격리 실험; 공개 자동 추론 명령 없음 |
+| PyTorch / YOLOX-s | 차량 탐지 후보 | 로컬 실도로 검토 도구·최종 모델 미정 |
+| UFLDv2 / RVLD | 프레임별 차선·시간 문맥 연구 | UFLDv2는 검토 도구에 연결, RVLD는 별도 실험 |
 | Python 사건 엔진 | 차선 상대 위치·램프 시간 이력·후보/평가 | 명시적 입력 주입형 구현 |
 
 미검출을 미점등으로 해석하지 않습니다. 추적 ID는 임시 식별자이며, 모델 점수·위치 예측은 위반 확률이나 실제 점멸 관측이 아닙니다.
@@ -102,7 +102,7 @@ CFR/VFR·시작 offset·90도 단위 회전 metadata를 구분합니다. 분석�
 
 | 후보 | 확인한 범위 | 남은 검증 |
 | --- | --- | --- |
-| [YOLOX-s](https://github.com/Megvii-BaseDetection/YOLOX) | COCO 탐지 후보·로컬 CPU/GPU·현재 Frame 연결 실험 | 실차 양성 탐지/ID·외관 특징의 차량 식별력 |
+| [YOLOX-s](https://github.com/Megvii-BaseDetection/YOLOX) | COCO 탐지 후보·로컬 CPU/GPU·KITTI 차량 검출과 추적 연결 | 독립 주행 세션의 ID 유지·외관 특징의 차량 식별력 |
 | [UFLDv2 ResNet-18](https://github.com/cfzd/Ultra-Fast-Lane-Detection-v2/tree/c903880678454dfd9b55a63022368db05c00bc6d) | 공식 CULane checkpoint의 제한 CPU/strict 로딩·합성 CPU/GPU·실제 디코딩 42회 CPU forward와 네 head 후처리 연결 | 실차 정확도·가시성/물리ID·차선 변경 수락 |
 | [RVLD](https://github.com/dongkwonjin/RVLD/tree/4d90de138bc0122f6019cd73e452ad1955f42876) | model-only 360텐서 strict·합성 영상의 학습 CPU/후처리·원본 PTS/좌표·상태 초기화·attention 행 타일 비교 | 전체 imgaug 환경·GPU·실차 가시성/물리 ID·정확도 |
 | [CLRNet](https://github.com/Turoad/CLRNet) / [CLRerNet](https://github.com/hirotomusiker/CLRerNet) | 위치 정밀화·confidence 대안의 원저자 자료 비교 | Windows/native extension·정확한 선택 파일의 조건 |
@@ -167,6 +167,30 @@ py -3.13 -m venv .venv
 
 검토 렌더링에는 `python -m pip install ".[tracking]"`으로 NumPy/OpenCV를 준비합니다. PyTorch·모델은 기본/선택 패키지 설치에 포함되지 않습니다.
 
+### Road review · CLI & local web
+
+소스 체크아웃에서 개인 비상업 연구용으로 실행합니다. 신뢰하는 로컬 모델 파일과 코드만 사용하세요. [로더](scripts/road_models.py)는 YOLOX Git 버전·상태와 두 체크포인트의 SHA-256을 검사합니다. `--research`는 사용 조건을 확인했다는 실행자의 표시입니다.
+
+| `--tools` 루트 아래 경로 (기본 `.tools`) | 준비할 자료 |
+| --- | --- |
+| `models/yolox` | [YOLOX 고정 커밋](https://github.com/Megvii-BaseDetection/YOLOX/tree/6ddff4824372906469a7fae2dc3206c7aa4bbaee)의 깨끗한 Git 체크아웃 |
+| `models/weights/yolox_s.pth` | [YOLOX-s 가중치](https://github.com/Megvii-BaseDetection/YOLOX/releases/download/0.1.1rc0/yolox_s.pth) |
+| `ufld-checkpoints/culane_res18.pth` | [UFLDv2 CULane ResNet-18](https://drive.google.com/file/d/1oEjJraFr-3lxhX_OXduAGFWalWa6Xh3W/view?usp=sharing) · [조건](https://xingangpan.github.io/projects/CULane.html#license) |
+
+```powershell
+# 별도 Python 3.13 가상 환경에서 실행
+python -m pip install ".[tracking]" pillow loguru psutil tabulate scipy
+python -m pip install torch==2.8.0 torchvision==0.23.0 --index-url https://download.pytorch.org/whl/cpu
+python -m scripts.road_review --research --progress "D:\dashcam\input.mp4" "D:\review\road-01" --start 0 --end 3
+python -m scripts.road_web --research --port 8765
+```
+
+웹은 같은 PC에서 `http://127.0.0.1:8765`로 접속합니다. 환경 준비와 사용 조건 확인을 마쳤다면 [Windows 시작 파일](scripts/road_web.cmd)로 서버와 브라우저를 함께 열 수 있습니다. MP4를 선택해 차량별 확대·최대 관측 크기 시점 이동, 검토 영상 재생, 표시 없는 클립과 관측 JSON 저장을 사용할 수 있습니다. 업로드는 한 번에 한 건, 최대 128 MiB입니다. 응답 후 임시 파일을 정리하며 종료는 Ctrl+C입니다. 신뢰하는 로컬 파일만 사용하고 외부에 포트를 공개하지 마세요.
+
+회전 없는 최대 1920×1080 H.264 입력에서 시작 시각부터 최대 120프레임을 분석합니다. 끝을 지정하면 해당 범위 전체가 제한 안에 있어야 합니다. 원본 클립과 별도로 긴 축 최대 960픽셀로 축소한 분석 화면을 사용합니다. `analysis.json`의 좌표는 상단 32픽셀 표시줄을 붙이기 전 분석 화면 기준입니다. 원본 ordinal·PTS와 검토 영상 시각을 프레임마다 기록합니다.
+
+초록 상자는 실제 검출에 연결된 추적 ID, 노란 점은 차선 모델의 출력입니다. [검토 시점](scripts/road_cues.py)은 같은 차량 하단 중심과 모델 경계의 상대 위치가 연속 관측에서 반대편으로 이동한 경우에만 표시합니다. 자차 이동·슬롯 교체·추적 오류가 섞일 수 있습니다. 방향지시등은 `unknown`으로 유지하고 기존 사건 입력과 분리합니다.
+
 ### Recorded-input workflow
 
 아래는 자동 탐지 명령이 아니라 **기록된 관측 입력**을 처리하는 명령입니다.
@@ -201,6 +225,24 @@ python -m unittest discover -s tests
 배포 검사는 [check_install.py](scripts/check_install.py)에서 sdist→wheel·파일/RECORD·새 환경·외부 폴더의 CLI·기본 noML/선택 의존성을 대조합니다. 기존 uv·setuptools≥77·FFmpeg와 선택 설치용 offline cache를 사용하며 실제 검증 자원은 종료 시 정리합니다.
 
 ## 5. Experimental Validation
+
+### Real driving · KITTI Tracking
+
+Geiger, Lenz & Urtasun의 [KITTI Tracking](https://www.cvlibs.net/datasets/kitti/eval_tracking.php) 학습용 전방 영상 네 구간을 사용했습니다. [AWS Open Data](https://registry.opendata.aws/kitti/) · [CC BY-NC-SA 3.0](https://www.cvlibs.net/datasets/kitti/). 각 구간의 연속 PNG 120장을 10Hz MP4로 재구성했습니다. 이후 원본 시각은 이 MP4의 PTS입니다.
+
+| 시퀀스 · 시작 프레임 | 승용차 정답 | 비교 검출 | 대응 | 같은 ID로 연결된 인접 쌍 |
+| --- | ---: | ---: | ---: | ---: |
+| 0003 · 0 | 249 | 332 | 225 | 181 / 241 |
+| 0011 · 0 | 514 | 749 | 391 | 279 / 495 |
+| 0018 · 180 | 581 | 693 | 513 | 418 / 567 |
+| 0020 · 120 | 842 | 1,222 | 721 | 439 / 824 |
+| **합계** | **2,186** | **2,996** | **1,850** | **1,317 / 2,127** |
+
+정답은 추론 뒤에만 대조했습니다. 원본 높이 25px 이상 Car와 YOLOX-s 승용차 검출(점수 ≥0.10)을 프레임별 IoU ≥0.5에서 최대 개수, 다음으로 최대 IoU 합이 되도록 일대일 대응했습니다. 검출 중 **61.7%**, 정답 중 **84.6%**가 대응했습니다. 연속 정답 쌍에서 같은 추적 ID가 유지된 비율은 **61.9%**입니다. 미검출·미할당도 분모에 포함했습니다. 가림·잘림·DontCare·Van을 공식 평가기와 동일하게 처리하지 않는 자체 진단입니다.
+
+차선 모델의 점이 한 개 이상 있었던 프레임은 384/480, 상대 경계 통과 표시는 0건이었습니다. 차량 박스 정답으로 차선 변경이나 신호 정확도를 평가할 수 없습니다. i5-9400F CPU 2스레드에서 12초당 처리 시간은 150~194초였습니다. 같은 프로세스에서 네 구간을 한 번씩 처리한 값으로 초기 모델 로딩은 제외했습니다.
+
+### Controlled tests
 
 | 검증 축 | 확인한 범위 | 남은 범위 |
 | --- | --- | --- |
@@ -258,6 +300,7 @@ RVLD attention은 같은 `1×64×96×160` 입력·7×7 이웃을 사용해 전�
 | 미디어 | 단일 로컬 MP4·H.264 8-bit 4:2:0 SDR 1개·AAC 0~1개 |
 | 시간·회전 | 첫 원본 비디오 PTS 기준 `[start,end)`·CFR/VFR·시작 offset·90도 단위 회전 |
 | 분석/검토 | 원본 축≤1024·프레임당 탐지≤64·선택 구간≤120프레임·제한된 time base |
+| 실도로 검토 스크립트 | 원본≤1920×1080·분석 축≤960·회전 없음·120프레임·출력 무음 검토 MP4와 별도 원본 클립 |
 | 입력 재생 | 한 차량·JSON≤1 MiB·입력/디코딩 구간≤120프레임 |
 | batch | 명시 후보 1~120개·직렬 처리·각 창≤120프레임·전체 확정 또는 전체 실패 |
 | 시간축·픽셀 | 전체 O(N) 시간축·단일 소유 픽셀 창; 교체 중 기존+신규 두 창의 임시 공간 필요 |
