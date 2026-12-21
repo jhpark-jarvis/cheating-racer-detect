@@ -19,8 +19,8 @@ from cheating_racer_detect.review.video import encode_preview, interval
 from cheating_racer_detect.service import _identity, _publish, _sha256, create_clip
 from cheating_racer_detect.source import inspect_source, source_session
 from cheating_racer_detect.tools import discover_tools, run_tool
-from cheating_racer_detect.tracking import Frame, Tracker
-from .road_cues import CrossingHints, tracking_policy
+from cheating_racer_detect.tracking import Frame
+from .road_cues import CrossingHints, road_tracker
 from .road_models import RoadModels
 
 LIMIT = 120
@@ -80,8 +80,8 @@ def overlay(frame, pixels, tracks, lanes, hints):
     return bar.tobytes()+canvas.tobytes()
 
 
-def analyze_pixels(models, frames, raw, rendered, progress):
-    bridge = DetectorTrackerBridge(models, Tracker(tracking_policy()), model_alias='yolox-s',
+def analyze_pixels(models, frames, raw, rendered, progress, association):
+    bridge = DetectorTrackerBridge(models, road_tracker(association), model_alias='yolox-s',
                                    expected_detector_id=models.model_id)
     cues = CrossingHints()
     rows, markers = [], []
@@ -114,7 +114,7 @@ def analyze_pixels(models, frames, raw, rendered, progress):
     return rows, markers, times
 
 
-def build(source, stage, models, tools, digest, start, end, progress):
+def build(source, stage, models, tools, digest, start, end, progress, association):
     video, _, timeline = inspect_source(source, tools, max_axis=1920)
     if _rotation(video):
         raise AppError('UNSUPPORTED_MEDIA', '자동 관측은 회전 메타데이터가 없는 전방 영상을 지원합니다.')
@@ -132,7 +132,7 @@ def build(source, stage, models, tools, digest, start, end, progress):
               '-fps_mode', 'passthrough', '-pix_fmt', 'bgr24', '-f', 'rawvideo', raw], timeout=120)
     if raw.stat().st_size != width*height*3*len(frames):
         raise AppError('OUTPUT_INVALID', '원본 프레임 수가 일치하지 않습니다.')
-    rows, markers, times = analyze_pixels(models, frames, raw, rendered, progress)
+    rows, markers, times = analyze_pixels(models, frames, raw, rendered, progress, association)
     _, denominator, last_ticks = encode_preview(stage, rendered, width, height+32, timeline, selected, tools)
     counts = {'frames': len(rows), 'detections': sum(len(r['detections']) for r in rows),
               'observed': sum(len(r['observed']) for r in rows),
@@ -145,12 +145,13 @@ def build(source, stage, models, tools, digest, start, end, progress):
             'start': format(start.normalize(), 'f'), 'end': format(end.normalize(), 'f'),
             'analysis_size': [width, height],
             'coordinate_space': 'resized_coded_edges_before_32px_header',
-            'models': [models.model_id, models.lane_id], 'device': models.device,
+            'models': [models.model_id, models.lane_id], 'device': models.device, 'association': association,
             'review_sha256': _sha256(stage/'review.mp4'), 'last_duration': str(Fraction(last_ticks, denominator)),
             'signal': 'unknown', 'counts': counts, 'hints': markers, 'frames': rows, 'seconds': times}
 
 
-def analyze(path, output, models, *, start='0', end=None, tools=None, progress=lambda i, n: None):
+def analyze(path, output, models, *, start='0', end=None, tools=None, progress=lambda i, n: None,
+            association='strict'):
     source = source_path(path)
     output = destination_path(output, source)
     parent = _identity(output.parent)[:2]
@@ -166,7 +167,8 @@ def analyze(path, output, models, *, start='0', end=None, tools=None, progress=l
 
     try:
         with source_session():
-            result = build(source, stage, models, tools or discover_tools(), digest, start, end, progress)
+            result = build(source, stage, models, tools or discover_tools(), digest, start, end,
+                           progress, association)
         check_owner()
         for name in ('pixels.bgr', 'render.bgr'):
             local_path(stage/name).unlink()
@@ -188,6 +190,8 @@ def analyze(path, output, models, *, start='0', end=None, tools=None, progress=l
 def model_arguments(parser):
     parser.add_argument('--tools', default='.tools', help='trusted local model root')
     parser.add_argument('--device', choices=('cpu', 'cuda'), default='cpu')
+    parser.add_argument('--association', choices=('strict', 'mutual'), default='strict',
+                        help='optional mutual-IoU experiment for ambiguous tracks')
     parser.add_argument('--ffmpeg-dir', type=Path)
     parser.add_argument('--research', action='store_true', required=True,
                         help='confirm authorized local noncommercial research use of these models')
@@ -212,7 +216,7 @@ def main():
             if args.progress:
                 print(f'FRAME {i} {n}', file=sys.stderr, flush=True)
         result = analyze(source, args.output, models, start=args.start, end=args.end, tools=tools,
-                         progress=progress)
+                         progress=progress, association=args.association)
         print(json.dumps({k: result[k] for k in ('counts', 'hints', 'signal', 'seconds')}))
     except AppError as error:
         print(error.code, error.message, file=sys.stderr)

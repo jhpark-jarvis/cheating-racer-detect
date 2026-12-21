@@ -12,9 +12,9 @@ from cheating_racer_detect.media import Frame as Tick, Timeline
 from cheating_racer_detect.tools import discover_tools
 from cheating_racer_detect.tracking import Box
 from scripts import road_review as road
-from scripts.road_cues import CrossingHints, section_x
+from scripts.road_cues import CrossingHints, section_x, road_tracker
 from tests import fixtures
-from tests.test_tracking import frame
+from tests.test_tracking import frame, detection
 
 
 def lanes(source, gap=False):
@@ -116,6 +116,40 @@ except AppError:
 
 @unittest.skipUnless(TOOLS and find_spec('cv2') and find_spec('numpy'), 'requires local FFmpeg and tracking')
 class Native(unittest.TestCase):
+    def pair(self, mode, now=(10, 20), gap=False):
+        tracker = road_tracker(mode)
+        start = frame()
+        tracker.update(start, [detection(start, i, x=x) for i, x in enumerate((10, 20))])
+        if gap:
+            tracker.update(frame(1), [])
+            tracker.update(frame(2), [])
+        next_frame = frame(3 if gap else 1)
+        return tracker.update(next_frame, [detection(next_frame, i, x=x) for i, x in enumerate(now)])
+
+    def test_mutual_winners_only_in_experimental_mode(self):
+        self.assertTrue(self.pair('strict')['ambiguities'])
+        report = self.pair('mutual', (20,10))
+        self.assertFalse(report['ambiguities'])
+        self.assertEqual([(t['identity'][2],t['detection_index']) for t in report['tracks']], [(1,1),(2,0)])
+
+    def test_mutual_ambiguity_duplicate_unbalanced_and_expired(self):
+        for centers in ((14,16),(10,10),(10,), (10,13,20)):
+            with self.subTest(centers=centers):
+                report = self.pair('mutual',centers)
+                self.assertTrue(report['ambiguities'])
+                self.assertFalse(report['tracks'])
+        self.assertTrue(self.pair('mutual',gap=True)['ambiguities'])
+
+    def test_cancel_during_iteration_invalidates_history(self):
+        tracker = road_tracker('mutual')
+        tracker.update(frame(),[detection(frame())])
+        def abort():
+            yield detection(frame(1))
+            raise KeyboardInterrupt
+        with self.assertRaises(KeyboardInterrupt):
+            tracker.update(frame(1),abort())
+        self.assertEqual(tracker.update(frame(2),[])['reset_reason'],'failed_update')
+
     def test_selected_vfr_interval_and_output_recovery(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
@@ -130,6 +164,7 @@ class Native(unittest.TestCase):
             self.assertEqual(result['counts']['observed'], 5)
             self.assertEqual(result['counts']['tracks'], 1)
             self.assertEqual(result['signal'], 'unknown')
+            self.assertEqual(result['association'], 'strict')
             self.assertTrue((out/'original/clip.mp4').is_file())
             self.assertFalse(list(out.glob('*.bgr')))
             with self.assertRaises(AppError):

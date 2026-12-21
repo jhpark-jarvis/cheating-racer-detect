@@ -1,13 +1,74 @@
 """Review hints from observed boxes and adjacent model anchors, never event verdicts."""
 from fractions import Fraction
+from itertools import islice
 
-from cheating_racer_detect.tracking import MotionConfig, Policy
+from cheating_racer_detect.tracking import MotionConfig, Policy, Tracker
+from cheating_racer_detect.tracking.tracker import overlap
 
 
 def tracking_policy():
     return Policy(Fraction(3, 5), Fraction(3, 5), .2, .7, .2, .95, (2, 5, 7),
                   MotionConfig((4, 4, .02, .02), (.25, .25, .0025, .0025),
                                (1, 1, .1, .1, 100, 100, 1, 1)))
+
+
+def _winner(neighbors):
+    ranked = sorted(neighbors, reverse=True)
+    if not ranked or ranked[0][0] < .5:
+        return None
+    if len(ranked) > 1 and ranked[0][0]-ranked[1][0] < .2:
+        return None
+    return ranked[0][1]
+
+
+class _MutualTracker(Tracker):
+    """Experimental component split, confined to the road-review scripts.
+
+    Keep native time, class, duplicate and minimum-IoU gates. Only split a
+    complete set of fresh mutual winners. No partial assignment or tie-break.
+    """
+    def update(self, frame, detections):
+        try:
+            values = tuple(islice(detections, self.policy.max_detections+1))
+            self._incoming = {item.index: item for item in values}
+            self._now = frame.time
+            return super().update(frame, values)
+        except BaseException:
+            self.reset('failed_update')
+            raise
+        finally:
+            self._incoming = {}
+
+    def _components(self, edges):
+        allowed = set(edges)
+        for keys, indices in super()._components(allowed):
+            if (len(keys) < 2 or len(keys) != len(indices) or keys[0] < 0
+                    or any(self._now-self._tracks[k].last_observed > Fraction(1, 4) for k in keys)):
+                yield keys, indices
+                continue
+            rows = {k: [] for k in keys}
+            columns = {i: [] for i in indices}
+            for k in keys:
+                predicted = self._tracks[k].motion.box
+                for i in indices:
+                    if (k, i) in allowed:
+                        iou = overlap(predicted, self._incoming[i].box)
+                        rows[k].append((iou, i))
+                        columns[i].append((iou, k))
+            pairs = [(k, _winner(rows[k])) for k in keys]
+            if all(i is not None and _winner(columns[i]) == k for k, i in pairs):
+                for k, i in pairs:
+                    yield [k], [i]
+            else:
+                yield keys, indices
+
+
+def road_tracker(association):
+    if association == 'strict':
+        return Tracker(tracking_policy())
+    if association == 'mutual':
+        return _MutualTracker(tracking_policy())
+    raise ValueError('unknown association policy')
 
 
 def section_x(points, y):
