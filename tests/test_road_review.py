@@ -150,6 +150,40 @@ except AppError:
 
 @unittest.skipUnless(TOOLS and find_spec('cv2') and find_spec('numpy'), 'requires local FFmpeg and tracking')
 class Native(unittest.TestCase):
+    def test_native_patches_on_trimmed_resized_video_and_cleanup(self):
+        import numpy as np
+
+        class Car(Scripted):
+            lane_id = None
+
+            def detect(self, source, image):
+                box = Box(60, 12, 180, 84)
+                return DetectorBatch(source, (DetectorObservation(0, 2, box, .95, self.model_id),),
+                                     Letterbox(source.width, source.height), self.model_id)
+
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            path, out = root/'test.mp4', root/'run'
+            images = np.full((18, 144, 1440, 3), 96, dtype='uint8')
+            images[[4, 5, 11, 12], 54:58, 122:126] = (0, 160, 248)
+            fixtures.run([TOOLS.ffmpeg, '-v', 'error', '-f', 'rawvideo', '-pix_fmt', 'bgr24',
+                          '-s', '1440x144', '-r', '10', '-i', '-', '-c:v', 'libx264', '-crf', '10',
+                          '-pix_fmt', 'yuv420p', path], data=images.tobytes())
+            before = fixtures.sha256(path)
+            with self.assertRaises(KeyboardInterrupt):
+                with patch.object(road, 'measure', side_effect=KeyboardInterrupt):
+                    road.analyze(path, out, Car(), start='0.2')
+            self.assertEqual(list(root.iterdir()), [path])
+            data = road.analyze(path, out, Car(), start='0.2')
+            self.assertEqual(data['analysis_size'], [960, 96])
+            self.assertEqual(data['counts']['blinking_tracks'], 1)
+            self.assertEqual(data['indicators'][0]['pulses']['left'], [['1/5', '2/5'], ['9/10', '11/10']])
+            observed = [r for r in data['frames'] if 'left' in r['amber'][0]]
+            self.assertEqual([r['ordinal'] for r in observed], [4, 5, 11, 12])
+            self.assertEqual(observed[0]['amber'][0]['left']['pixels'], 16)
+            self.assertEqual(fixtures.sha256(path), before)
+            self.assertFalse(list(out.rglob('*.bgr')))
+
     def test_tracking_only_skips_lanes_and_preserves_observed_tracks(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)

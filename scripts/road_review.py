@@ -1,5 +1,6 @@
 """Bounded local road review. Run from the source checkout via python -m scripts.road_review."""
 import argparse
+from contextlib import nullcontext
 from decimal import Decimal
 from fractions import Fraction
 import json
@@ -22,6 +23,7 @@ from cheating_racer_detect.tools import discover_tools, run_tool
 from cheating_racer_detect.tracking import Frame
 from .road_cues import CrossingHints, road_tracker
 from .road_models import RoadModels
+from .road_signals import measure, summarize
 
 LIMIT = 120
 
@@ -80,13 +82,17 @@ def overlay(frame, pixels, tracks, slots, hints):
     return bar.tobytes()+canvas.tobytes()
 
 
-def analyze_pixels(models, frames, raw, rendered, progress, association):
+def analyze_pixels(models, frames, raw, rendered, progress, association, *, native=None, source_size=None):
+    import numpy as np
+
     bridge = DetectorTrackerBridge(models, road_tracker(association), model_alias='yolox-s',
                                    expected_detector_id=models.model_id)
     cues = CrossingHints()
     rows, markers = [], []
-    times = {'detect_track': 0., 'lanes': 0.}
-    with raw.open('rb') as stream, rendered.open('xb') as output:
+    times = {'detect_track': 0., 'lanes': 0., 'indicators': 0.}
+    width, height = source_size or (frames[0].width, frames[0].height)
+    original = native.open('rb') if native else nullcontext()
+    with original as full, raw.open('rb') as stream, rendered.open('xb') as output:
         for i, frame in enumerate(frames):
             pixels = stream.read(frame.width*frame.height*3)
             start = perf_counter()
@@ -105,14 +111,20 @@ def analyze_pixels(models, frames, raw, rendered, progress, association):
             for hint in hints:
                 hint['review_time'] = str(frame.time-frames[0].time)
             markers.extend(hints)
+            start = perf_counter()
+            source = full.read(width*height*3) if full else pixels
+            image = np.frombuffer(source, np.uint8).reshape(height, width, 3)
+            amber = measure(image, (frame.width, frame.height), observed,
+                            rows[-1]['amber'] if rows else ())
+            times['indicators'] += perf_counter()-start
             output.write(overlay(frame, pixels, observed, slots, hints))
             rows.append({'ordinal': frame.ordinal, 'source_pts': frame.pts,
                          'review_time': str(frame.time-frames[0].time),
                          'detections': report['detections'], 'observed': observed,
-                         'ambiguities': report['ambiguities'],
+                         'ambiguities': report['ambiguities'], 'amber': amber,
                          'slots': [{'slot': s.slot, 'points': s.points} for s in slots]})
             progress(i+1, len(frames))
-        if stream.read(1):
+        if stream.read(1) or (full and full.read(1)):
             raise ValueError('unexpected extra pixels')
     return rows, markers, times
 
@@ -129,17 +141,32 @@ def build(source, stage, models, tools, digest, start, end, progress, associatio
     frames = [Frame(digest, video['index'], first+i, item.pts, timeline.time_base,
                     timeline.frames[0].pts, width, height) for i, item in enumerate(selected)]
     raw, rendered = stage/'pixels.bgr', stage/'render.bgr'
+    source_size = video['width'], video['height']
+    native = stage/'native.bgr' if source_size != (width, height) else None
+    trim = f'trim=start_frame={first}:end_frame={first+len(frames)}'
+    fmt = ['-fps_mode', 'passthrough', '-pix_fmt', 'bgr24', '-f', 'rawvideo']
+    # Split after trim so the tiny lamp patches and the model always see the same sample.
+    if native:
+        graph = f'[0:v:0]{trim},split[model][native];[model]scale={width}:{height}:flags=area[scaled]'
+        outputs = ['-filter_complex_threads', '1', '-filter_complex', graph,
+                   '-map', '[scaled]', *fmt, raw, '-map', '[native]', *fmt, native]
+    else:
+        outputs = ['-map', '0:v:0', '-vf', trim, *fmt, raw]
     run_tool([tools.ffmpeg, '-nostdin', '-v', 'error', '-n', '-xerror', '-err_detect', 'explode',
-              *_input_options(), '-noautorotate', '-i', source, '-map', '0:v:0', '-an',
-              '-vf', f'trim=start_frame={first}:end_frame={first+len(frames)},scale={width}:{height}:flags=area',
-              '-fps_mode', 'passthrough', '-pix_fmt', 'bgr24', '-f', 'rawvideo', raw], timeout=120)
-    if raw.stat().st_size != width*height*3*len(frames):
+              *_input_options(), '-noautorotate', '-i', source, *outputs], timeout=120)
+    if (raw.stat().st_size != width*height*3*len(frames)
+            or (native and native.stat().st_size != source_size[0]*source_size[1]*3*len(frames))):
         raise AppError('OUTPUT_INVALID', '원본 프레임 수가 일치하지 않습니다.')
-    rows, markers, times = analyze_pixels(models, frames, raw, rendered, progress, association)
+    rows, markers, times = analyze_pixels(models, frames, raw, rendered, progress, association,
+                                         native=native, source_size=source_size)
+    before = perf_counter()
+    indicators = summarize(rows, markers)
+    times['indicators'] += perf_counter()-before
     _, denominator, last_ticks = encode_preview(stage, rendered, width, height+32, timeline, selected, tools)
     counts = {'frames': len(rows), 'detections': sum(len(r['detections']) for r in rows),
               'observed': sum(len(r['observed']) for r in rows),
               'tracks': len({tuple(t['identity']) for r in rows for t in r['observed']}),
+              'blinking_tracks': sum(i['state'] != 'unknown' for i in indicators),
               'lane_frames': sum(any(any(s['points']) for s in r['slots']) for r in rows),
               'ambiguous_components': sum(len(r['ambiguities']) for r in rows)}
     return {'schema': 'experimental-road-review-v1', 'source_sha256': digest,
@@ -151,6 +178,7 @@ def build(source, stage, models, tools, digest, start, end, progress, associatio
             'models': [models.model_id] if models.lane_id is None else [models.model_id, models.lane_id],
             'tracks_only': models.lane_id is None, 'device': models.device, 'association': association,
             'review_sha256': _sha256(stage/'review.mp4'), 'last_duration': str(Fraction(last_ticks, denominator)),
+            'indicator_method': 'image-amber-v1', 'indicators': indicators,
             'signal': 'unknown', 'counts': counts, 'hints': markers, 'frames': rows, 'seconds': times}
 
 
@@ -176,6 +204,8 @@ def analyze(path, output, models, *, start='0', end=None, tools=None, progress=l
         check_owner()
         for name in ('pixels.bgr', 'render.bgr'):
             local_path(stage/name).unlink()
+        if result['source_size'] != result['analysis_size']:
+            local_path(stage/'native.bgr').unlink()
         with (stage/'analysis.json').open('x', encoding='utf8', newline='\n') as stream:
             json.dump(result, stream, ensure_ascii=False, allow_nan=False)
         local_path(source)
@@ -223,7 +253,9 @@ def main():
                 print(f'FRAME {i} {n}', file=sys.stderr, flush=True)
         result = analyze(source, args.output, models, start=args.start, end=args.end, tools=tools,
                          progress=progress, association=args.association)
-        print(json.dumps({k: result[k] for k in ('tracks_only', 'counts', 'hints', 'signal', 'seconds')}))
+        summary = {k: result[k] for k in ('tracks_only', 'counts', 'hints', 'signal', 'seconds')}
+        summary['blinks'] = [i for i in result['indicators'] if i['state'] != 'unknown']
+        print(json.dumps(summary))
     except AppError as error:
         print(error.code, error.message, file=sys.stderr)
         return 1
