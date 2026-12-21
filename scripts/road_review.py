@@ -55,12 +55,12 @@ def span(timeline, start, end):
     return start, end, selected, timeline.lower_bound(selected[0].pts)
 
 
-def overlay(frame, pixels, tracks, lanes, hints):
+def overlay(frame, pixels, tracks, slots, hints):
     import cv2
     import numpy as np
 
     canvas = np.frombuffer(pixels, np.uint8).reshape(frame.height, frame.width, 3).copy()
-    for slot in lanes.slots:
+    for slot in slots:
         for point in slot.points:
             if point is not None:
                 cv2.circle(canvas, tuple(map(round, point)), 2, (46, 200, 255), -1, cv2.LINE_AA)
@@ -92,22 +92,25 @@ def analyze_pixels(models, frames, raw, rendered, progress, association):
             start = perf_counter()
             report = bridge.update(frame, pixels)['tracking']
             middle = perf_counter()
-            lanes = models.boundaries(frame, pixels)
             times['detect_track'] += middle-start
-            times['lanes'] += perf_counter()-middle
-            if lanes.model_id != models.lane_id:
-                raise ValueError('lane model changed')
             observed = [track for track in report['tracks'] if track['state'] == 'observed']
-            hints = cues.update(frame, observed, lanes)
+            slots, hints = (), []
+            if models.lane_id is not None:
+                lanes = models.boundaries(frame, pixels)
+                times['lanes'] += perf_counter()-middle
+                if lanes.model_id != models.lane_id:
+                    raise ValueError('lane model changed')
+                slots = lanes.slots
+                hints = cues.update(frame, observed, lanes)
             for hint in hints:
                 hint['review_time'] = str(frame.time-frames[0].time)
             markers.extend(hints)
-            output.write(overlay(frame, pixels, observed, lanes, hints))
+            output.write(overlay(frame, pixels, observed, slots, hints))
             rows.append({'ordinal': frame.ordinal, 'source_pts': frame.pts,
                          'review_time': str(frame.time-frames[0].time),
                          'detections': report['detections'], 'observed': observed,
                          'ambiguities': report['ambiguities'],
-                         'slots': [{'slot': s.slot, 'points': s.points} for s in lanes.slots]})
+                         'slots': [{'slot': s.slot, 'points': s.points} for s in slots]})
             progress(i+1, len(frames))
         if stream.read(1):
             raise ValueError('unexpected extra pixels')
@@ -145,7 +148,8 @@ def build(source, stage, models, tools, digest, start, end, progress, associatio
             'start': format(start.normalize(), 'f'), 'end': format(end.normalize(), 'f'),
             'analysis_size': [width, height],
             'coordinate_space': 'resized_coded_edges_before_32px_header',
-            'models': [models.model_id, models.lane_id], 'device': models.device, 'association': association,
+            'models': [models.model_id] if models.lane_id is None else [models.model_id, models.lane_id],
+            'tracks_only': models.lane_id is None, 'device': models.device, 'association': association,
             'review_sha256': _sha256(stage/'review.mp4'), 'last_duration': str(Fraction(last_ticks, denominator)),
             'signal': 'unknown', 'counts': counts, 'hints': markers, 'frames': rows, 'seconds': times}
 
@@ -190,6 +194,8 @@ def analyze(path, output, models, *, start='0', end=None, tools=None, progress=l
 def model_arguments(parser):
     parser.add_argument('--tools', default='.tools', help='trusted local model root')
     parser.add_argument('--device', choices=('cpu', 'cuda'), default='cpu')
+    parser.add_argument('--tracks-only', action='store_true',
+                        help='skip lane model and crossing hints for tracking diagnostics')
     parser.add_argument('--association', choices=('strict', 'mutual'), default='strict',
                         help='optional mutual-IoU experiment for ambiguous tracks')
     parser.add_argument('--ffmpeg-dir', type=Path)
@@ -211,13 +217,13 @@ def main():
         destination_path(args.output, source)
         tools = discover_tools(args.ffmpeg_dir)
         validate_container(source)
-        models = RoadModels(args.tools, args.device)
+        models = RoadModels(args.tools, args.device, tracks_only=args.tracks_only)
         def progress(i, n):
             if args.progress:
                 print(f'FRAME {i} {n}', file=sys.stderr, flush=True)
         result = analyze(source, args.output, models, start=args.start, end=args.end, tools=tools,
                          progress=progress, association=args.association)
-        print(json.dumps({k: result[k] for k in ('counts', 'hints', 'signal', 'seconds')}))
+        print(json.dumps({k: result[k] for k in ('tracks_only', 'counts', 'hints', 'signal', 'seconds')}))
     except AppError as error:
         print(error.code, error.message, file=sys.stderr)
         return 1

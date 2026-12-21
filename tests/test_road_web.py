@@ -50,6 +50,9 @@ class Upload(unittest.TestCase):
         status, headers, data = self.request(None, '/', 'GET')
         self.assertEqual(status,200)
         self.assertIn(self.server.token.encode(),data)
+        self.assertIn(b'const tracksOnly = false',data)
+        self.server.tracks_only = True
+        self.assertIn(b'const tracksOnly = true',self.request(None,'/','GET')[2])
         self.assertIn("frame-ancestors 'none'",headers['Content-Security-Policy'])
         self.assertNotIn(b'__NONCE__',data)
         self.assertEqual(self.request(None,'/','GET',Host='example.org')[0],404)

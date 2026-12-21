@@ -38,6 +38,8 @@ def worker(server, folder, start, end):
     cmd = [sys.executable, '-B', '-m', 'scripts.road_review', '--progress', '--research',
            '--device', server.device, '--tools', str(server.tools), '--ffmpeg-dir', str(server.bin),
            '--association', server.association, '--start', start, str(folder/'source.mp4'), str(folder/'result')]
+    if server.tracks_only:
+        cmd.append('--tracks-only')
     if end:
         cmd.extend(['--end', end])
     error = 'ANALYSIS_FAILED'
@@ -62,6 +64,7 @@ class LocalServer(ThreadingHTTPServer):
     def __init__(self, port, args, runner=worker):
         self.device = args.device
         self.association = getattr(args, 'association', 'strict')
+        self.tracks_only = getattr(args, 'tracks_only', False)
         self.tools = local_path(args.tools)
         self.bin = discover_tools(args.ffmpeg_dir).ffmpeg.parent
         self.runner = runner
@@ -125,7 +128,8 @@ class Handler(BaseHTTPRequestHandler):
         nonce = secrets.token_urlsafe(24)
         data = (PAGE.read_text(encoding='utf8').replace('__NONCE__', nonce)
                 .replace('__TOKEN__', self.server.token).replace('__DEVICE__', self.server.device.upper())
-                .replace('__MODE__', self.server.association.upper()).encode())
+                .replace('__MODE__', self.server.association.upper())
+                .replace('__TRACKS_ONLY__', json.dumps(self.server.tracks_only)).encode())
         self.headers_for(200, 'text/html; charset=utf-8', len(data))
         self.send_header('Content-Security-Policy', f"default-src 'none'; style-src 'nonce-{nonce}'; "
                          f"script-src 'nonce-{nonce}'; connect-src 'self' blob:; media-src blob:; "

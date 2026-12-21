@@ -116,6 +116,23 @@ except AppError:
 
 @unittest.skipUnless(TOOLS and find_spec('cv2') and find_spec('numpy'), 'requires local FFmpeg and tracking')
 class Native(unittest.TestCase):
+    def test_tracking_only_skips_lanes_and_preserves_observed_tracks(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            pixels = root/'pixels.bgr'
+            frames = [frame(0), frame(1)]
+            pixels.write_bytes(bytes(96*64*3*len(frames)))
+            detector = Scripted()
+            detector.lane_id = None
+            with patch.object(detector, 'boundaries', side_effect=AssertionError):
+                rows, hints, times = road.analyze_pixels(
+                    detector, frames, pixels, root/'output', lambda *_: None, 'strict')
+            self.assertEqual(times['lanes'], 0)
+            self.assertEqual(hints, [])
+            self.assertEqual([row['slots'] for row in rows], [[], []])
+            self.assertEqual([row['source_pts'] for row in rows], [500, 501])
+            self.assertEqual([row['observed'][0]['identity'] for row in rows], [[1,2,1]]*2)
+
     def pair(self, mode, now=(10, 20), gap=False):
         tracker = road_tracker(mode)
         start = frame()

@@ -126,7 +126,7 @@ class RoadModels:
     model_id = 'yolox-s:' + DETECTOR
     lane_id = 'ufld-r18:' + LANES
 
-    def __init__(self, root, device):
+    def __init__(self, root, device, *, tracks_only=False):
         import torch
         import cv2
 
@@ -139,15 +139,18 @@ class RoadModels:
         with torch.device('cpu'):
             detector, self.postprocess = yolox_source(root/'models/yolox')
             load_weights(detector, root/'models/weights/yolox_s.pth', 72089125, DETECTOR)
-            with torch.device('meta'):
-                lanes = lane_network()
-            load_weights(lanes, root/'ufld-checkpoints/culane_res18.pth', 825264756, LANES)
-            if device == 'cpu':
-                file_backed_projection(lanes.cls[3])
+            if tracks_only:
+                self.lane_id = None
+            else:
+                with torch.device('meta'):
+                    lanes = lane_network()
+                load_weights(lanes, root/'ufld-checkpoints/culane_res18.pth', 825264756, LANES)
+                if device == 'cpu':
+                    file_backed_projection(lanes.cls[3])
         # Release legacy loader reference cycles before FFmpeg and inference.
         gc.collect()
         self.detector = detector.eval().to(device)
-        self.lanes = lanes.eval().to(device)
+        self.lanes = None if tracks_only else lanes.eval().to(device)
 
     def detect(self, frame, image):
         import torch
