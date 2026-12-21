@@ -1,8 +1,9 @@
 """Review hints from observed boxes and adjacent model anchors, never event verdicts."""
+from dataclasses import dataclass
 from fractions import Fraction
 from itertools import islice
 
-from cheating_racer_detect.tracking import MotionConfig, Policy, Tracker
+from cheating_racer_detect.tracking import Frame, MotionConfig, Policy, Tracker
 from cheating_racer_detect.tracking.tracker import overlap
 
 
@@ -115,6 +116,68 @@ def section_x(points, y):
     return hits[0] if len(hits) == 1 else None
 
 
+@dataclass(frozen=True)
+class _Sample:
+    frame: Frame
+    center: float
+    bottom: float
+    width: float
+    distance: float
+
+    def follows(self, old):
+        a, b = old.frame, self.frame
+        return (a.key == b.key and b.ordinal == a.ordinal+1 and b.time_base == a.time_base
+                and b.first_pts == a.first_pts and 0 < b.time-a.time <= Fraction(1, 4))
+
+    def steady_box(self, old):
+        return (.8 <= self.width/old.width <= 1.25
+                and abs(self.center-old.center) <= .2*old.width
+                and abs(self.bottom-old.bottom) <= .2*old.width)
+
+
+@dataclass(frozen=True)
+class _Side:
+    last: _Sample
+    sign: int
+    count: int
+    since: Fraction
+    established: int
+    pending: _Sample | None = None
+    rejected: Frame | None = None
+
+
+def _advance(old, sample):
+    """Reject one isolated jump near the boundary only after the next observation.
+
+    A missing vehicle, anchor or frame never enters this path. Count the new
+    side from scratch. No synthesized coordinate or retroactive timestamp.
+    """
+    distance = sample.distance
+    time = sample.frame.time
+    if old and (not sample.follows(old.last) or (old.rejected and time-old.rejected.time > 1)):
+        old = None
+    if old and old.pending:
+        prior = old.pending
+        if (time-prior.frame.time > Fraction(1, 4) or not sample.steady_box(old.last)
+                or abs(distance-old.last.distance) <= .5 or abs(distance-prior.distance) > .12):
+            old = None
+    elif old and abs(distance-old.last.distance) > .5:
+        if (old.established and old.rejected is None and abs(old.last.distance) < .12
+                and sample.steady_box(old.last)):
+            return _Side(sample, 0, 0, time, old.established, old.last, sample.frame), False
+        old = None
+    sign = 1 if distance >= .12 else -1 if distance <= -.12 else 0
+    count, since = (old.count+1, old.since) if old and old.sign == sign else (1, time)
+    established = old.established if old else 0
+    rejected = old.rejected if old else None
+    stable = sign != 0 and count >= 3 and time-since >= Fraction(1, 10)
+    crossing = stable and established == -sign
+    if stable:
+        established = sign
+        rejected = None
+    return _Side(sample, sign, count, since, established, rejected=rejected), crossing
+
+
 class CrossingHints:
     """Hysteresis on image-plane distance in box widths. Reset on lost support."""
 
@@ -141,26 +204,16 @@ class CrossingHints:
                 key = (*track['identity'], slot.slot)
                 distance = ((x1+x2)*.5-x)/width
                 old = self.previous.get(key)
-                if old:
-                    last, previous, side, count, established, since = old
-                    if (frame.key != last.key or frame.ordinal != last.ordinal+1
-                            or frame.time_base != last.time_base or frame.first_pts != last.first_pts
-                            or not 0 < frame.time-last.time <= Fraction(1, 4)
-                            or abs(distance-previous) > .5):
-                        old = None
-                if old is None:
-                    side, count, established, since = 0, 0, 0, frame.time
-                sign = 1 if distance >= .12 else -1 if distance <= -.12 else 0
-                if sign != side:
-                    side, count, since = sign, 0, frame.time
-                count += 1
-                if sign and count >= 3 and frame.time-since >= Fraction(1, 10):
-                    if established and established != sign:
-                        hints.append({'kind': 'relative_crossing', 'identity': track['identity'],
-                                      'slot': slot.slot, 'direction': 'right' if sign > 0 else 'left',
-                                      'source_ordinal': frame.ordinal, 'source_time': str(frame.time),
-                                      'signal': 'unknown'})
-                    established = sign
-                current[key] = (frame, distance, side, count, established, since)
+                sample = _Sample(frame, (x1+x2)*.5, y, width, distance)
+                state, crossing = _advance(old, sample)
+                current[key] = state
+                if crossing:
+                    hint = {'kind': 'relative_crossing', 'identity': track['identity'],
+                            'slot': slot.slot, 'direction': 'right' if state.sign > 0 else 'left',
+                            'source_ordinal': frame.ordinal, 'source_time': str(frame.time),
+                            'signal': 'unknown'}
+                    if old.rejected is not None:
+                        hint['rejected_ordinal'] = old.rejected.ordinal
+                    hints.append(hint)
         self.previous = current
         return hints

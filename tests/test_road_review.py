@@ -56,6 +56,40 @@ class Hints(unittest.TestCase):
         with self.assertRaises(ValueError):
             CrossingHints().update(frame(), [], lanes(frame(1)))
 
+    def jump(self, offsets, *, gap=None, lost=None, dt=1, shifted=None):
+        from dataclasses import replace
+        stream = CrossingHints()
+        result = []
+        for i, x in enumerate(offsets):
+            source = frame(i, 500+i*dt)
+            batch = lanes(source, gap=i == gap)
+            first, *rest = batch.slots
+            points = tuple(None if p is None else (48.-x, p[1]) for p in first.points)
+            batch = replace(batch, slots=(replace(first, points=points), *rest))
+            center = 48 if shifted != i else 39
+            track = {'identity': [1, 2, 1], 'state': 'observed',
+                     'detection_bbox': [center-12, 20, center+12, 39.5]}
+            result.extend(stream.update(source, [] if i == lost else [track], batch))
+        return result
+
+    def test_one_isolated_lane_jump_requires_fresh_opposite_side(self):
+        offsets = [-6]*3 + [0, -15, 1] + [6]*3
+        hint, = self.jump(offsets)
+        self.assertEqual((hint['direction'], hint['rejected_ordinal'], hint['source_ordinal'],
+                          hint['signal']), ('right', 4, 8, 'unknown'))
+        self.assertEqual(self.jump([-n for n in offsets])[0]['direction'], 'left')
+        self.assertFalse(self.jump(offsets[:-1]))
+        for args in (dict(lost=4),dict(gap=4),dict(gap=5),dict(dt=2),dict(shifted=4)):
+            with self.subTest(args=args):
+                self.assertFalse(self.jump(offsets, **args))
+
+    def test_jump_does_not_restore_large_drift_repeated_jump_or_late_return(self):
+        for middle in ([0,-15,-14,1], [0,-15,6], [0,-15,1,-15,1], [0,-15]+[0]*9,
+                       [-6,-21,-6], [0,-15,1,-6,-6,-6]):
+            with self.subTest(middle=middle):
+                hints = self.jump([-6]*3 + middle + [6]*3)
+                self.assertFalse(any('rejected_ordinal' in hint for hint in hints))
+
     def test_bounded_span_uses_real_pts_with_offset(self):
         clock = Timeline(Fraction(1, 30), tuple(Tick(i+50, 1) for i in range(150)))
         start, end, ticks, first = road.span(clock, '0.1', None)
