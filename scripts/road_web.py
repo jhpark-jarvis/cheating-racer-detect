@@ -6,6 +6,7 @@ from pathlib import Path
 import re
 import secrets
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
@@ -96,6 +97,20 @@ class Handler(BaseHTTPRequestHandler):
         self.headers_for(code, 'application/json; charset=utf-8', len(data))
         self.end_headers()
         self.wfile.write(data)
+        if code >= 400 and self.command == 'POST':
+            # Closing while the client is still writing can reset the socket
+            # on Windows and discard the rejection. Send FIN first and drain
+            # at most a small in-flight prefix, never a declared large upload.
+            self.close_connection = True
+            try:
+                self.wfile.flush()
+                self.connection.shutdown(socket.SHUT_WR)
+                self.connection.settimeout(.15)
+                for _ in range(4):
+                    if not self.rfile.read1(16384):
+                        break
+            except OSError:
+                pass
 
     def trusted(self):
         return (self.headers.get_all('Host') == [self.server.host]

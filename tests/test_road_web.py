@@ -2,6 +2,7 @@
 from argparse import Namespace
 from http.client import HTTPConnection
 import json
+import socket
 import threading
 import unittest
 from unittest.mock import patch
@@ -67,6 +68,17 @@ class Upload(unittest.TestCase):
     def test_busy_returns_conflict_before_worker(self):
         with self.server.busy:
             self.assertEqual(self.request()[0],409)
+        self.assertFalse(self.calls)
+
+    def test_early_rejection_still_delivers_status_with_body_in_flight(self):
+        for _ in range(10):
+            with socket.create_connection(self.server.server_address, timeout=3) as client:
+                request = (f'POST /analyze?start=0&end= HTTP/1.1\r\nHost: {self.server.host}\r\n'
+                           'Content-Length: 16384\r\n\r\n')
+                client.sendall(request.encode('ascii'))
+                client.sendall(bytes(16384))
+                with client.makefile('rb') as stream:
+                    self.assertIn(b' 403 ', stream.readline())
         self.assertFalse(self.calls)
 
     def test_failure_redaction_retry_framing_and_cleanup(self):
