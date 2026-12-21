@@ -196,7 +196,7 @@ def model_arguments(parser):
     parser.add_argument('--device', choices=('cpu', 'cuda'), default='cpu')
     parser.add_argument('--tracks-only', action='store_true',
                         help='skip lane model and crossing hints for tracking diagnostics')
-    parser.add_argument('--association', choices=('strict', 'mutual'), default='strict',
+    parser.add_argument('--association', choices=('strict', 'mutual', 'guarded'), default='strict',
                         help='optional mutual-IoU experiment for ambiguous tracks')
     parser.add_argument('--ffmpeg-dir', type=Path)
     parser.add_argument('--research', action='store_true', required=True,

@@ -157,6 +157,39 @@ class Native(unittest.TestCase):
                 self.assertFalse(report['tracks'])
         self.assertTrue(self.pair('mutual',gap=True)['ambiguities'])
 
+    def crowded(self, mode='guarded', winner=.9, extra=.4, x=10, y=42, age=1, width=64):
+        from dataclasses import replace
+
+        def car(current, idx, left, score):
+            return replace(detection(current, idx, score=score), box=Box(left, 10, left+width, 50))
+
+        tracker = road_tracker(mode)
+        start = frame(width=160)
+        tracker.update(start, [car(start, 0, 10, .9)])
+        for i in range(1, age):
+            tracker.update(frame(i, width=160), [])
+        now = frame(age, width=160)
+        return tracker.update(now, [car(now, 2, y, extra), car(now, 1, x, winner)])
+
+    def test_guarded_requires_strong_winner_keeps_both_detections(self):
+        for mode in ('strict', 'mutual'):
+            self.assertTrue(self.crowded(mode)['ambiguities'])
+        report = self.crowded(winner=.7, extra=.69)
+        self.assertFalse(report['ambiguities'])
+        self.assertEqual(len(report['detections']), 2)
+        self.assertEqual([(t['identity'], t['detection_index']) for t in report['tracks']],
+                         [([1, 2, 1], 1)])
+
+    def test_guarded_rejects_small_stale_duplicate_or_competing_assignments(self):
+        for case in (dict(extra=.7), dict(winner=.69), dict(x=22), dict(y=16),
+                     dict(age=3), dict(y=10), dict(width=63), dict(x=21, y=10)):
+            with self.subTest(**case):
+                report = self.crowded(**case)
+                self.assertTrue(report['ambiguities'])
+                self.assertFalse(report['tracks'])
+        for centers in ((10,), (10, 20, 23), (14, 16), (20,10)):
+            self.assertTrue(self.pair('guarded', centers)['ambiguities'])
+
     def test_cancel_during_iteration_invalidates_history(self):
         tracker = road_tracker('mutual')
         tracker.update(frame(),[detection(frame())])

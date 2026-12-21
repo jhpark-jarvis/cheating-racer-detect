@@ -21,12 +21,13 @@ def _winner(neighbors):
     return ranked[0][1]
 
 
-class _MutualTracker(Tracker):
+class _ReviewTracker(Tracker):
     """Experimental component split, confined to the road-review scripts.
 
-    Keep native time, class, duplicate and minimum-IoU gates. Only split a
-    complete set of fresh mutual winners. No partial assignment or tie-break.
+    Keep native time, class, duplicate and minimum-IoU gates. Use the
+    current detector batch only while resolving connected components.
     """
+
     def update(self, frame, detections):
         try:
             values = tuple(islice(detections, self.policy.max_detections+1))
@@ -39,6 +40,8 @@ class _MutualTracker(Tracker):
         finally:
             self._incoming = {}
 
+
+class _MutualTracker(_ReviewTracker):
     def _components(self, edges):
         allowed = set(edges)
         for keys, indices in super()._components(allowed):
@@ -63,11 +66,44 @@ class _MutualTracker(Tracker):
                 yield keys, indices
 
 
+class _GuardedTracker(_ReviewTracker):
+    """Resolve only one fresh track against a single strong and weaker boxes."""
+
+    def _components(self, edges):
+        # Start from the original graph. Multi-track conflicts stay strict.
+        for keys, indices in super()._components(edges):
+            if len(keys) == 1 and keys[0] > 0 and len(indices) > 1:
+                chosen = self._choose(self._tracks[keys[0]], indices)
+                if chosen is not None:
+                    # Other detections are below the birth threshold and stay
+                    # in the detector report without creating observations.
+                    yield keys, [chosen]
+                    continue
+            yield keys, indices
+
+    def _choose(self, track, indices):
+        if self._now-track.last_observed > Fraction(1, 4):
+            return None
+        strong = [i for i in indices if self._incoming[i].score >= self.policy.new_score]
+        if len(strong) != 1:
+            return None
+        best = strong[0]
+        box = self._incoming[best].box
+        if box.x2-box.x1 < 64:
+            return None
+        ranked = [(overlap(track.motion.box, self._incoming[i].box), i) for i in indices]
+        if max(ranked)[0] >= .7 and _winner(ranked) == best:
+            return best
+        return None
+
+
 def road_tracker(association):
     if association == 'strict':
         return Tracker(tracking_policy())
     if association == 'mutual':
         return _MutualTracker(tracking_policy())
+    if association == 'guarded':
+        return _GuardedTracker(tracking_policy())
     raise ValueError('unknown association policy')
 
 
