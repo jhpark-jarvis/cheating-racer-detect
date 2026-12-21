@@ -83,7 +83,7 @@ footer{font-size:13px;color:#546b7c;margin-top:24px}
 </div>
 <h2>상대 위치 변화</h2>
 <div id="marks"></div>
-<p id="hintNote">차량 중심이 모델의 차선 경계를 넘은 것처럼 보이는 시점입니다. 자차 이동이나 추적 오류도 포함될 수 있습니다. 방향지시등 상태는 판정 불가입니다.</p>
+<p id="hintNote">차량 중심이 모델 경계 반대편에 연속 관측된 시각입니다. 클릭하면 해당 차량을 선택하고 최대 3초 전부터 재생합니다. 자차 이동·추적 오류가 섞일 수 있으며 방향지시등 상태는 판정 불가입니다.</p>
 <div class="actions"><a id="review" download="review.mp4">검토 영상 저장</a><a id="clip" download="clip.mp4">표시 없는 클립 저장</a><a id="report" download="analysis.json">관측 JSON 저장</a><button id="clear">결과 닫기</button></div>
 </section>
 <footer>개인 비상업 연구용 · YOLOX-s<span id="laneModel"> / UFLDv2</span> · 영상은 로컬 서버에서 처리하고 응답 후 임시 파일을 정리합니다. 저장할 결과는 창을 닫기 전에 내려받으세요.</footer>
@@ -224,7 +224,17 @@ async function show(response){
   for(const hint of data.hints){
     const button=document.createElement('button')
     button.textContent=seconds(hint.source_time).toFixed(2)+'초 · #'+hint.identity[2]+(hint.direction==='left'?' 왼쪽':' 오른쪽')
-    button.onclick=()=>{$('video').currentTime=Math.max(0,seconds(hint.review_time)-1);$('video').play()}
+    if(hint.rejected_ordinal!==undefined)button.textContent+=' · 경계 급변 1프레임 제외'
+    button.onclick=()=>{
+      const id=hint.identity.join('/')
+      const menu=$('vehicle')
+      if(menu.onchange && [...menu.options].some(option=>option.value===id)){
+        menu.value=id
+        menu.onchange()
+      }
+      video.currentTime=Math.max(0,seconds(hint.review_time)-3)
+      video.play().catch(()=>status('재생 버튼을 눌러 해당 구간을 확인하세요.'))
+    }
     $('marks').append(button)
   }
   $('results').hidden=false
