@@ -6,6 +6,22 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+from cheating_racer_detect.errors import AppError
+from scripts.road_rear import RearAdvisor, configuration, suggestion
+
+
+class ReviewGate(unittest.TestCase):
+    def test_geometry_score_and_local_config(self):
+        pair = [[.2, .5], [.8, .5]]
+        self.assertEqual(suggestion(.9, pair), {'centers': pair})
+        self.assertEqual(suggestion(.89, pair), {'reason': 'low_score'})
+        for points in (pair[::-1], [[.3, .2], [.5, .2]], [[.1, .5], [.9, .2]]):
+            self.assertEqual(suggestion(1., points), {'reason': 'geometry'})
+        self.assertIsNone(configuration(None))
+        for path, digest in [('https://example.invalid/model', '0'*64), (__file__, 'x'*64)]:
+            with self.assertRaises(AppError):
+                configuration((path, digest))
+
 
 @unittest.skipUnless(find_spec('torch') and find_spec('numpy'), 'requires local PyTorch and NumPy')
 class RearExperiment(unittest.TestCase):
@@ -76,6 +92,25 @@ class RearExperiment(unittest.TestCase):
             file.write_bytes(bad)
             with self.assertRaises(ValueError):
                 rear.load_model(file, hashlib.sha256(bad).hexdigest())
+
+    @unittest.skipUnless(find_spec('cv2'), 'requires OpenCV')
+    def test_review_uses_native_visible_cars_and_verified_checkpoint(self):
+        raw = rear.encode(rear.RearModel())
+        file = self.path/'weights'
+        file.write_bytes(raw)
+        with self.assertRaises(AppError):
+            RearAdvisor((file, '0'*64), 'cpu')
+        advisor = RearAdvisor((file, hashlib.sha256(raw).hexdigest()), 'cpu')
+        tracks = [dict(detection_bbox=box, identity=[1, cls, i], state=state)
+                  for i, (box, cls, state) in enumerate([
+                      ([0, 1, 60, 30], 2, 'observed'), ([1, 1, 20, 30], 2, 'observed'),
+                      ([10, 2, 60, 31], 2, 'observed'), ([12, 1, 72, 30], 7, 'observed'),
+                      ([13, 1, 73, 30], 2, 'predicted')])]
+        edge, small, car = advisor.annotate(np.zeros((80, 200, 3), np.uint8), (100, 40), tracks)
+        self.assertEqual((edge['reason'], small['reason']), ('edge', 'too_small'))
+        self.assertEqual(car['native_box'], [20, 4, 120, 62])
+        self.assertEqual(car['identity'], [1, 2, 2])
+        self.assertIn('score', car)
 
     def test_pair_metric_counts_both_sides_and_reports_pose_separately(self):
         pred = self.points.copy()

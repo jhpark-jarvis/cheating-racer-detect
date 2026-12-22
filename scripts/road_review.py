@@ -116,10 +116,13 @@ class RoadObserver:
         return report, observed, slots, hints, self.amber, rear
 
 
-def analyze_pixels(models, frames, raw, rendered, progress, association, *, native=None, source_size=None):
+def analyze_pixels(models, frames, raw, rendered, progress, association, *, native=None, source_size=None,
+                   advisor=None):
     import numpy as np
 
     observer = RoadObserver(models, association)
+    if advisor is not None:
+        observer.times['rear_predictions'] = 0.
     rows, markers = [], []
     width, height = source_size or (frames[0].width, frames[0].height)
     original = native.open('rb') if native else nullcontext()
@@ -138,13 +141,17 @@ def analyze_pixels(models, frames, raw, rendered, progress, association, *, nati
                          'detections': report['detections'], 'observed': observed,
                          'ambiguities': report['ambiguities'], 'amber': amber, 'rear_lamps': rear,
                          'slots': [{'slot': s.slot, 'points': s.points} for s in slots]})
+            if advisor is not None:
+                before = perf_counter()
+                rows[-1]['rear_predictions'] = advisor.annotate(image, (frame.width, frame.height), observed)
+                observer.times['rear_predictions'] += perf_counter()-before
             progress(i+1, len(frames))
         if stream.read(1) or (full and full.read(1)):
             raise ValueError('unexpected extra pixels')
     return rows, markers, observer.times
 
 
-def build(source, stage, models, tools, digest, start, end, progress, association):
+def build(source, stage, models, tools, digest, start, end, progress, association, advisor=None):
     video, _, timeline = inspect_source(source, tools, max_axis=1920)
     if _rotation(video):
         raise AppError('UNSUPPORTED_MEDIA', '자동 관측은 회전 메타데이터가 없는 전방 영상을 지원합니다.')
@@ -173,7 +180,7 @@ def build(source, stage, models, tools, digest, start, end, progress, associatio
             or (native and native.stat().st_size != source_size[0]*source_size[1]*3*len(frames))):
         raise AppError('OUTPUT_INVALID', '원본 프레임 수가 일치하지 않습니다.')
     rows, markers, times = analyze_pixels(models, frames, raw, rendered, progress, association,
-                                         native=native, source_size=source_size)
+                                         native=native, source_size=source_size, advisor=advisor)
     before = perf_counter()
     indicators = summarize(rows, markers)
     rear = summarize_lamps(rows, indicators, markers)
@@ -187,7 +194,11 @@ def build(source, stage, models, tools, digest, start, end, progress, associatio
               'bilateral_red_tracks': sum(bool(i['bilateral_red']) for i in rear),
               'lane_frames': sum(any(any(s['points']) for s in r['slots']) for r in rows),
               'ambiguous_components': sum(len(r['ambiguities']) for r in rows)}
-    return {'schema': 'experimental-road-review-v1', 'source_sha256': digest,
+    extra = {}
+    if advisor is not None:
+        extra['rear_predictor'] = advisor.info
+        counts['predicted_pairs'] = sum('centers' in p for row in rows for p in row['rear_predictions'])
+    return {'schema': 'experimental-road-review-v1', 'source_sha256': digest, **extra,
             'source_size': [video['width'], video['height']], 'source_stream': video['index'],
             'source_time_base': str(timeline.time_base), 'source_first_pts': timeline.frames[0].pts,
             'start': format(start.normalize(), 'f'), 'end': format(end.normalize(), 'f'),
@@ -202,10 +213,10 @@ def build(source, stage, models, tools, digest, start, end, progress, associatio
 
 
 def analyze(path, output, models, *, start='0', end=None, tools=None, progress=lambda i, n: None,
-            association='strict'):
+            association='strict', advisor=None):
     def review(source, stage, digest):
         return build(source, stage, models, tools or discover_tools(), digest, start, end,
-                     progress, association)
+                     progress, association, advisor)
     return run_job(path, output, review, 'analysis.json', raw_files=True)
 
 
@@ -251,6 +262,8 @@ def model_arguments(parser, *, tracking_only_option=True):
     parser.add_argument('--tools', default='.tools', help='trusted local model root')
     parser.add_argument('--device', choices=('cpu', 'cuda'), default='cpu')
     if tracking_only_option:
+        parser.add_argument('--rear-model', nargs=2, metavar=('FILE', 'SHA256'),
+                            help='optional trusted local rear keypoints for review only')
         parser.add_argument('--tracks-only', action='store_true',
                             help='skip lane model and crossing hints for tracking diagnostics')
     parser.add_argument('--association', choices=('strict', 'mutual', 'guarded'), default='strict',
@@ -275,11 +288,15 @@ def main():
         tools = discover_tools(args.ffmpeg_dir)
         validate_container(source)
         models = RoadModels(args.tools, args.device, tracks_only=args.tracks_only)
+        advisor = None
+        if args.rear_model:
+            from .road_rear import RearAdvisor
+            advisor = RearAdvisor(args.rear_model, args.device)
         def progress(i, n):
             if args.progress:
                 print(f'FRAME {i} {n}', file=sys.stderr, flush=True)
         result = analyze(source, args.output, models, start=args.start, end=args.end, tools=tools,
-                         progress=progress, association=args.association)
+                         progress=progress, association=args.association, advisor=advisor)
         summary = {k: result[k] for k in ('tracks_only', 'counts', 'hints', 'signal', 'seconds')}
         summary['blinks'] = [i for i in result['indicators'] if i['state'] != 'unknown']
         summary['rear_lamps'] = [i for i in result['rear_lamps'] if i['pair_frames']]

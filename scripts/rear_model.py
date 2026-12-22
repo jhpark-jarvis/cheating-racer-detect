@@ -65,6 +65,8 @@ class RearModel(nn.Module):
         direct, mirrored = self.pose_logits(both).chunk(2)
         score = ((direct+mirrored)/2).sigmoid()
         maps = self.heatmaps(both)
+        if not (torch.isfinite(maps).all() & torch.isfinite(direct).all() & torch.isfinite(mirrored).all()):
+            raise ValueError('non-finite predictions')
         peaks = maps.argmax(1)
         points = self.grid.flatten(1).T[peaks]
         left, right = points.chunk(2)

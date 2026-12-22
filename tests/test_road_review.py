@@ -192,6 +192,25 @@ class Native(unittest.TestCase):
             self.assertEqual(observed[0]['amber'][0]['left']['pixels'], 16)
             self.assertEqual(fixtures.sha256(path), before)
             self.assertFalse(list(out.rglob('*.bgr')))
+            self.assertNotIn('rear_predictor', data)
+            self.assertNotIn('rear_predictions', data['frames'][0])
+
+            class Advisor:
+                info = {'method': 'fixture'}
+
+                def annotate(self, image, size, tracks):
+                    assert image.shape == (144, 1440, 3) and size == (960, 96)
+                    return [{'identity': t['identity'], 'centers': [[.25, .5], [.75, .5]]} for t in tracks]
+
+            extra = road.analyze(path, root/'extra', Car(), start='0.2', advisor=Advisor())
+            self.assertEqual(extra.pop('rear_predictor'), Advisor.info)
+            self.assertEqual(extra['counts'].pop('predicted_pairs'), 16)
+            for row in extra['frames']:
+                pred, = row.pop('rear_predictions')
+                self.assertEqual(pred['identity'], row['observed'][0]['identity'])
+            for result in (data, extra):
+                result.pop('seconds')
+            self.assertEqual(extra, data)
 
     def test_tracking_only_skips_lanes_and_preserves_observed_tracks(self):
         with tempfile.TemporaryDirectory() as folder:
