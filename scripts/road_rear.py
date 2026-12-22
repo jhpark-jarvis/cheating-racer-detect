@@ -40,6 +40,13 @@ def valid_pair(points):
     return rx-lx >= .30 and abs(ly-ry) <= .15
 
 
+def _appearance(crop):
+    """A small central patch of the 96x64 model input, retained in memory only."""
+    import cv2
+
+    return cv2.resize(crop[8:56, 12:84], (12, 8), interpolation=cv2.INTER_AREA).tobytes()
+
+
 class RearAdvisor:
     def __init__(self, option, device):
         from .rear_model import load_model
@@ -74,8 +81,8 @@ class RearAdvisor:
         if crops:
             with torch.inference_mode():
                 scores, points = self.model(inputs(np.stack(crops), self.model.grid.device))
-            for record, score, pair in zip(selected, scores.tolist(), points.tolist(), strict=True):
-                record.update(score=score, peaks=pair)
+            for record, crop, score, pair in zip(selected, crops, scores.tolist(), points.tolist(), strict=True):
+                record.update(score=score, peaks=pair, appearance=_appearance(crop))
         return records
 
     def annotate(self, image, analysis_size, tracks, *, frame=None, history=None):
@@ -90,5 +97,6 @@ class RearAdvisor:
                 record['temporal'] = result
         for record in records:
             if 'peaks' in record:
+                record.pop('appearance')
                 record.update(suggestion(record['score'], record.pop('peaks')))
         return records

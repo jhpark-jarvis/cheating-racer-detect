@@ -111,6 +111,8 @@ class RearExperiment(unittest.TestCase):
         self.assertEqual(car['native_box'], [20, 4, 120, 62])
         self.assertEqual(car['identity'], [1, 2, 2])
         self.assertIn('score', car)
+        self.assertNotIn('appearance', car)
+        self.assertNotIn('peaks', car)
 
     def test_pair_metric_counts_both_sides_and_reports_pose_separately(self):
         pred = self.points.copy()

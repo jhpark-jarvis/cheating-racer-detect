@@ -13,6 +13,7 @@ def tick(index, ms=None):
 
 def item(score=.95, key=(1, 2, 7), box=(100, 100, 300, 200), x=.20):
     return {'identity': list(key), 'native_box': list(box), 'score': score,
+            'appearance': bytes([50, 90]*144),
             'peaks': [[x, .45], [.8, .45]]}
 
 
@@ -85,6 +86,21 @@ class RearTimeline(unittest.TestCase):
         update(history, tick(2), [item(.7, x=.29)])
         result, = update(history, tick(3), [item(.7, x=.37)])
         self.assertEqual(result['state'], 'unknown')
+
+    def test_same_box_and_centers_do_not_bridge_a_different_car(self):
+        for pixels in ([90, 50], [110, 150], [70, 70]):
+            history = primed()
+            swapped = dict(item(.8), appearance=bytes(pixels*144))
+            after, = update(history, tick(2), [swapped])
+            self.assertEqual(after['state'], 'unknown')
+            restored, = update(history, tick(3), [item(.8)])
+            self.assertEqual(restored['state'], 'unknown')
+
+    def test_slow_color_change_is_checked_against_original_anchors(self):
+        history = primed()
+        for i, levels in enumerate(([70, 110], [90, 130]), 2):
+            value, = update(history, tick(i), [dict(item(.7), appearance=bytes(levels*144))])
+            self.assertEqual(value['state'], 'supported' if i == 2 else 'unknown')
 
     def test_distinct_tracks_and_duplicate_rejection(self):
         history = primed()
