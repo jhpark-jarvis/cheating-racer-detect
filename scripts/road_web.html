@@ -42,9 +42,13 @@ canvas{width:100%;display:block;border-radius:7px;background:#122a3a}
 #light h2{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:4px}
 #lightState{font-size:14px;border-radius:6px;color:#425564;background:#e5ebef;padding:3px 9px}
 #lightState[data-found]{color:#804400;background:#ffe7b7}
-#pulses{display:flex;flex-wrap:wrap;gap:7px}
-#pulses button{font-size:14px;font-variant-numeric:tabular-nums;padding:7px 11px;background:white;border:1px solid #ccd9df;margin-top:9px}
+#pulses,#redTimes{display:flex;flex-wrap:wrap;gap:7px}
+#light button{font-size:14px;font-variant-numeric:tabular-nums;padding:7px 11px;background:white;border:1px solid #ccd9df;margin-top:9px}
 #pulses button[aria-pressed=true]{color:#603400;background:#ffe7b7;border-color:#bd7400}
+#rear{border-top:1px solid #dce4ea;margin-top:14px;padding-top:12px}
+#rearState{font-size:14px;color:#0b6558}
+#rear button[aria-pressed=true]{color:#862828;background:#ffeceb;border-color:#cd726a}
+#rear #pairJump{background:#d5efee;color:#14575a;border-color:#bbddda}
 #light small{display:block;margin-top:6px}
 #title{overflow-wrap:anywhere;word-break:break-all}
 @media(max-width:700px){#focus{grid-template-columns:1fr}}
@@ -87,11 +91,18 @@ footer{font-size:13px;color:#546b7c;margin-top:24px}
 <small id="frameNote"></small>
 </div>
 <div><canvas width="560" height="256" id="crop" aria-label="선택한 차량의 관측 영역"></canvas>
-<small>확대 화면의 주황색 원은 원본에서 관측한 빛의 위치입니다. 추적이 끊기면 화면이 비워집니다.</small></div>
+<small>주황색 원은 발광 위치, 청록색 테두리는 후면 램프 후보입니다. 관측이 끊긴 프레임은 비워 둡니다.</small></div>
 <div id="light">
 <h2>방향지시등 후보 <span id="lightState"></span></h2>
 <div id="lightNote"></div>
 <div id="pulses" aria-label="원본 시각별 점멸 구간"></div>
+<div id="rear" hidden>
+<h2>후면 램프 후보 <span id="rearState"></span></h2>
+<div id="rearNote"></div>
+<button id="pairJump">첫 램프 쌍 보기</button>
+<div id="redTimes" aria-label="양쪽 적색이 함께 밝은 구간"></div>
+<small>양쪽 적색이 동시에 밝은 구간을 표시합니다. 색상과 위치만으로 제동등과 비상등을 구분할 수 없습니다.</small>
+</div>
 <small>선택 차량의 전체 분석 구간 기준입니다. 화면 좌우는 차량의 실제 방향과 다를 수 있습니다. 반사광이 섞이거나 적색 신호를 놓칠 수 있어 미점등 여부는 판정하지 않습니다.</small>
 </div>
 </div>
@@ -123,26 +134,54 @@ const reasons={too_small:'차량이 작아 발광 위치를 구분하기 어렵�
   competing:'한쪽에 여러 광원이 있습니다.',overlap:'다른 차량과 겹칩니다.',
   mixed_sides:'양쪽 점멸 시각이 일치하지 않습니다.',light_change:'차량 전체 밝기가 급변했습니다.',
   no_repeat:'같은 위치에서 반복되는 주황색 점멸을 확인하지 못했습니다.'}
-function intervals(item){
+function intervals(item,lamps){
   return Object.entries(item?.pulses||{}).flatMap(([side,list])=>
-    list.map(([a,b])=>({side,start:seconds(a),end:seconds(b)}))).sort((a,b)=>a.start-b.start)
+    list.map(([a,b],i)=>({side,start:seconds(a),end:seconds(b),link:lamps?.amber_links[side][i]})))
+    .sort((a,b)=>a.start-b.start)
 }
-function showLight(item,origin){
+function showRear(lamps,origin){
+  $('redTimes').replaceChildren()
+  $('pairJump').onclick=null
+  $('rear').hidden=!lamps
+  if(!lamps)return
+  $('rearState').textContent=lamps.pair_frames?'좌우 한 쌍 · '+lamps.pair_frames+'프레임':'위치 확인 보류'
+  $('pairJump').hidden=!lamps.pair_frames
+  $('rearNote').textContent=lamps.pair_frames?
+    '같은 차량에서 좌우 적색 영역의 위치가 연속으로 유지됐습니다.':
+    '양쪽 위치를 충분히 오래 확인하지 못했습니다. 점멸 후보는 별도로 표시합니다.'
+  if(!lamps.pair_frames)return
+  $('pairJump').onclick=()=>{video.pause();video.currentTime=seconds(lamps.first)}
+  for(const group of lamps.bilateral_red){
+    const button=document.createElement('button')
+    const start=seconds(group.first),end=seconds(group.last)
+    button.textContent='양쪽 적색 '+(origin+start).toFixed(2)+'–'+(origin+end).toFixed(2)+'초'+
+      (group.upper_frames?' · 중앙 상단도 관측':'')
+    button.dataset.start=start
+    button.dataset.end=end
+    button.onclick=()=>{video.pause();video.currentTime=(start+end)/2}
+    $('redTimes').append(button)
+  }
+}
+function showLight(item,origin,lamps){
   const found=item && item.state!=='unknown'
   $('lightState').textContent=states[item?.state]||states.unknown
   $('lightState').toggleAttribute('data-found',!!found)
   $('pulses').replaceChildren()
-  const events=intervals(item)
+  const events=intervals(item,lamps)
+  const links={same:'램프 위치 일치',opposite:'반대편 위치',outside:'램프와 떨어짐',
+    mixed:'위치 불일치',unknown:'위치 미확인'}
   $('lightNote').textContent=found?'원본 시각을 누르면 해당 점멸에서 일시 정지합니다.':
     reasons[item?.reason]||'분석할 관측이 없습니다.'
-  for(const {side,start,end} of events){
+  for(const {side,start,end,link} of events){
     const button=document.createElement('button')
     button.textContent=(side==='left'?'좌 ':'우 ')+(origin+start).toFixed(2)+'–'+(origin+end).toFixed(2)+'초'
+    if(link)button.textContent+=' · '+links[link]
     button.dataset.start=start
     button.dataset.end=end
     button.onclick=()=>{video.pause();video.currentTime=(start+end)/2}
     $('pulses').append(button)
   }
+  showRear(lamps,origin)
 }
 function drawFocus(time){
   ctx.clearRect(0,0,canvas.width,canvas.height)
@@ -150,6 +189,10 @@ function drawFocus(time){
     selectedFrames.find(item=>Math.abs(item.time-time)<0.000002)
   for(const button of $('pulses').children){
     const active=sample && time+0.000002>=+button.dataset.start && time+0.000002<+button.dataset.end
+    button.setAttribute('aria-pressed',String(!!active))
+  }
+  for(const button of $('redTimes').children){
+    const active=sample?.pair?.left && time>=+button.dataset.start-.000002 && time<=+button.dataset.end+.000002
     button.setAttribute('aria-pressed',String(!!active))
   }
   if(!sample){
@@ -160,6 +203,14 @@ function drawFocus(time){
   const scale=Math.min(canvas.width/(right-x),canvas.height/(bottom-y))
   const w=(right-x)*scale,h=(bottom-y)*scale
   ctx.drawImage(video,x,y+32,right-x,bottom-y,(canvas.width-w)/2,(canvas.height-h)/2,w,h)
+  for(const region of ['left','right','upper']){
+    const lamp=sample.pair?.[region]
+    if(!lamp)continue
+    const [x0,y0,x1,y1]=lamp.box
+    const box=[(canvas.width-w)/2+x0*w-3,(canvas.height-h)/2+y0*h-3,(x1-x0)*w+6,(y1-y0)*h+6]
+    ctx.strokeStyle='#0c2536';ctx.lineWidth=4;ctx.strokeRect(...box)
+    ctx.strokeStyle='#72ffea';ctx.lineWidth=2;ctx.strokeRect(...box)
+  }
   for(const side of ['left','right']){
     const spot=sample.amber?.[side]
     if(!spot)continue
@@ -184,28 +235,33 @@ video.onloadeddata=()=>{
 function focusTracks(data){
   if(!video.requestVideoFrameCallback)return
   const lights=new Map((data.indicators||[]).map(item=>[item.identity.join('/'),item]))
+  const lamps=new Map((data.rear_lamps||[]).map(item=>[item.identity.join('/'),item]))
   const origin=(data.frames[0].source_pts-data.source_first_pts)*seconds(data.source_time_base)
   const tracks=new Map()
   for(const row of data.frames){
     const amber=new Map((row.amber||[]).map(item=>[item.identity.join('/'),item]))
+    const pairs=new Map((row.rear_lamps||[]).map(item=>[item.identity.join('/'),item]))
     for(const track of row.observed){
       const id=track.identity.join('/')
       if(!tracks.has(id))tracks.set(id,[])
       const [x,y,right,bottom]=track.detection_bbox
-      tracks.get(id).push({ordinal:row.ordinal,box:track.detection_bbox,time:seconds(row.review_time),amber:amber.get(id),
+      tracks.get(id).push({ordinal:row.ordinal,box:track.detection_bbox,time:seconds(row.review_time),
+        amber:amber.get(id),pair:pairs.get(id),
         source:(row.source_pts-data.source_first_pts)*seconds(data.source_time_base),area:(right-x)*(bottom-y)})
     }
   }
   if(!tracks.size)return
   const menu=$('vehicle')
   const found=id=>lights.has(id) && lights.get(id).state!=='unknown'
-  for(const [id,rows] of [...tracks].sort((a,b)=>found(b[0])-found(a[0])||b[1].length-a[1].length)){
-    const label=found(id)?' · '+states[lights.get(id).state]+' 점멸':''
+  const priority=id=>found(id)?3:lamps.get(id)?.bilateral_red.length?2:lamps.get(id)?.pair_frames?1:0
+  for(const [id,rows] of [...tracks].sort((a,b)=>priority(b[0])-priority(a[0])||b[1].length-a[1].length)){
+    const label=found(id)?' · '+states[lights.get(id).state]+' 점멸':
+      priority(id)===2?' · 양쪽 적색':priority(id)===1?' · 램프 쌍':''
     menu.add(new Option('#'+id.split('/')[2]+' · '+rows.length+'프레임 · '+rows[0].source.toFixed(2)+'초부터'+label,id))
   }
   menu.onchange=()=>{
     selectedFrames=tracks.get(menu.value)
-    showLight(lights.get(menu.value),origin)
+    showLight(lights.get(menu.value),origin,lamps.get(menu.value))
     drawFocus(shownTime)
   }
   menu.onchange()
@@ -228,6 +284,7 @@ function clearResult(){
   selectedFrames=[]
   $('vehicle').replaceChildren()
   $('pulses').replaceChildren()
+  showRear(null)
   $('vehicle').onchange=$('jump').onclick=null
   $('focus').hidden=true
   drawFocus()
@@ -293,6 +350,10 @@ async function show(response){
     button.textContent+=hint.indicator && hint.indicator.state!=='unknown'?
       ' · '+states[hint.indicator.state]+' 점멸 '+Math.max(...Object.values(hint.indicator.pulses).map(x=>x.length))+'회':
       ' · 점멸 판정 보류'
+    if(hint.rear_lamps && pulses.length){
+      const same=Object.values(hint.rear_lamps.amber_links).flat().filter(v=>v==='same').length
+      button.textContent+=' · 램프 위치 일치 '+same+'/'+pulses.length
+    }
     if(hint.rejected_ordinal!==undefined)button.textContent+=' · 경계 급변 1프레임 제외'
     button.onclick=()=>{
       const id=hint.identity.join('/')
