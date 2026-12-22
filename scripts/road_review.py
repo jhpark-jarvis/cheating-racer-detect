@@ -24,6 +24,7 @@ from cheating_racer_detect.tracking import Frame
 from .road_cues import CrossingHints, road_tracker
 from .road_lamps import RearLamps, summarize_lamps
 from .road_models import RoadModels
+from .road_rear_time import RearHistory
 from .road_signals import measure, summarize
 
 LIMIT = 120
@@ -122,6 +123,7 @@ def analyze_pixels(models, frames, raw, rendered, progress, association, *, nati
 
     observer = RoadObserver(models, association)
     if advisor is not None:
+        history = RearHistory()
         observer.times['rear_predictions'] = 0.
     rows, markers = [], []
     width, height = source_size or (frames[0].width, frames[0].height)
@@ -143,7 +145,8 @@ def analyze_pixels(models, frames, raw, rendered, progress, association, *, nati
                          'slots': [{'slot': s.slot, 'points': s.points} for s in slots]})
             if advisor is not None:
                 before = perf_counter()
-                rows[-1]['rear_predictions'] = advisor.annotate(image, (frame.width, frame.height), observed)
+                rows[-1]['rear_predictions'] = advisor.annotate(
+                    image, (frame.width, frame.height), observed, frame=frame, history=history)
                 observer.times['rear_predictions'] += perf_counter()-before
             progress(i+1, len(frames))
         if stream.read(1) or (full and full.read(1)):
@@ -197,7 +200,11 @@ def build(source, stage, models, tools, digest, start, end, progress, associatio
     extra = {}
     if advisor is not None:
         extra['rear_predictor'] = advisor.info
+        extra['rear_history'] = RearHistory.metadata()
         counts['predicted_pairs'] = sum('centers' in p for row in rows for p in row['rear_predictions'])
+        counts['temporal_pairs'] = sum('centers' in p['temporal'] for row in rows for p in row['rear_predictions'])
+        counts['history_supported'] = sum(p['temporal']['state'] == 'supported'
+                                          for row in rows for p in row['rear_predictions'])
     return {'schema': 'experimental-road-review-v1', 'source_sha256': digest, **extra,
             'source_size': [video['width'], video['height']], 'source_stream': video['index'],
             'source_time_base': str(timeline.time_base), 'source_first_pts': timeline.frames[0].pts,

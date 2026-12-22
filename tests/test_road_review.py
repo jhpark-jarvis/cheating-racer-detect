@@ -198,12 +198,17 @@ class Native(unittest.TestCase):
             class Advisor:
                 info = {'method': 'fixture'}
 
-                def annotate(self, image, size, tracks):
+                def annotate(self, image, size, tracks, *, frame, history):
                     assert image.shape == (144, 1440, 3) and size == (960, 96)
-                    return [{'identity': t['identity'], 'centers': [[.25, .5], [.75, .5]]} for t in tracks]
+                    assert size == (frame.width, frame.height) and isinstance(history, road.RearHistory)
+                    return [{'identity': t['identity'], 'centers': [[.25, .5], [.75, .5]],
+                             'temporal': {'state': 'unknown', 'reason': 'overlap'}} for t in tracks]
 
             extra = road.analyze(path, root/'extra', Car(), start='0.2', advisor=Advisor())
             self.assertEqual(extra.pop('rear_predictor'), Advisor.info)
+            self.assertEqual(extra.pop('rear_history')['method'], 'rear-history-v1')
+            self.assertEqual(extra['counts'].pop('temporal_pairs'), 0)
+            self.assertEqual(extra['counts'].pop('history_supported'), 0)
             self.assertEqual(extra['counts'].pop('predicted_pairs'), 16)
             for row in extra['frames']:
                 pred, = row.pop('rear_predictions')
