@@ -145,7 +145,20 @@ if(tracksOnly){
 const auth = {'X-Review-Token':'__TOKEN__'}
 let file, running=false, urls=[]
 const video=$('video'), canvas=$('crop'), ctx=canvas.getContext('2d')
-let selectedFrames=[], callback, shownTime
+let selectedFrames=[], frameTimes=[], callback, shownTime
+function presentedAt(position){
+  if(shownTime===undefined)return false
+  const index=frameTimes.findIndex(t=>Math.abs(t-shownTime)<.000002)
+  return index>=0 && position+.000002>=frameTimes[index] &&
+    (index+1===frameTimes.length || position+.000002<frameTimes[index+1])
+}
+function seekReview(time){
+  video.pause()
+  if(!video.seeking && presentedAt(time))return
+  shownTime=undefined
+  drawFocus()
+  video.currentTime=time
+}
 const states={left_blink_candidate:'화면 왼쪽',right_blink_candidate:'화면 오른쪽',
   both_blink_candidate:'양쪽 동시',unknown:'판정 보류'}
 const reasons={too_small:'차량이 작아 발광 위치를 구분하기 어렵습니다.',short_run:'연속 관측 시간이 짧습니다.',
@@ -169,7 +182,7 @@ function showRear(lamps,origin){
     '같은 차량에서 좌우 적색 영역의 위치가 연속으로 유지됐습니다.':
     '양쪽 위치를 충분히 오래 확인하지 못했습니다. 점멸 후보는 별도로 표시합니다.'
   if(!lamps.pair_frames)return
-  $('pairJump').onclick=()=>{video.pause();video.currentTime=seconds(lamps.first)}
+  $('pairJump').onclick=()=>seekReview(seconds(lamps.first))
   for(const group of lamps.bilateral_red){
     const button=document.createElement('button')
     const start=seconds(group.first),end=seconds(group.last)
@@ -177,7 +190,7 @@ function showRear(lamps,origin){
       (group.upper_frames?' · 중앙 상단도 관측':'')
     button.dataset.start=start
     button.dataset.end=end
-    button.onclick=()=>{video.pause();video.currentTime=(start+end)/2}
+    button.onclick=()=>seekReview((start+end)/2)
     $('redTimes').append(button)
   }
 }
@@ -197,7 +210,7 @@ function showLight(item,origin,lamps){
     if(link)button.textContent+=' · '+links[link]
     button.dataset.start=start
     button.dataset.end=end
-    button.onclick=()=>{video.pause();video.currentTime=(start+end)/2}
+    button.onclick=()=>seekReview((start+end)/2)
     $('pulses').append(button)
   }
   showRear(lamps,origin)
@@ -211,7 +224,7 @@ function predictionText(result){
   if(!result.centers){
     const reason={edge:'화면 가장자리',too_small:'작은 차량',low_score:'후면 점수 부족',
       overlap:'다른 차량과 겹침',geometry:'두 점의 배치 불일치',unstable:'위치 불안정',
-      insufficient_support:'연속 근거 부족'}[result.reason]
+      insufficient_support:'연속 근거 부족',appearance_change:'외관 변화',position_change:'위치 급변'}[result.reason]
     return '위치 예측 보류'+(reason?' · '+reason:'')
   }
   if(!result.state)return '현재 프레임에 예측 위치 있음'
@@ -275,9 +288,14 @@ function watchFrame(_,metadata){
   drawFocus(shownTime)
   callback=video.requestVideoFrameCallback(watchFrame)
 }
-video.onseeking=()=>{shownTime=undefined;drawFocus()}
+// A frame callback can precede the queued seeking event. Retain its media PTS
+// only if the target is within that frame's interval on the review timeline.
+video.onseeking=()=>{
+  if(!presentedAt(video.currentTime))shownTime=undefined
+  drawFocus()
+}
 video.onseeked=()=>{
-  // Seeking to the already displayed first frame can omit the frame callback.
+  if(!presentedAt(video.currentTime))shownTime=undefined
   if(video.currentTime===0 && video.readyState>=2)shownTime=0
   drawFocus(shownTime)
 }
@@ -286,6 +304,7 @@ video.onloadeddata=()=>{
 }
 function focusTracks(data){
   if(!video.requestVideoFrameCallback)return
+  frameTimes=data.frames.map(row=>seconds(row.review_time))
   const lights=new Map((data.indicators||[]).map(item=>[item.identity.join('/'),item]))
   const lamps=new Map((data.rear_lamps||[]).map(item=>[item.identity.join('/'),item]))
   const origin=(data.frames[0].source_pts-data.source_first_pts)*seconds(data.source_time_base)
@@ -322,9 +341,8 @@ function focusTracks(data){
   }
   toggle.onclick=()=>display(toggle.getAttribute('aria-pressed')!=='true')
   function seekPrediction(item){
-    video.pause()
+    seekReview(item.time)
     display(true)
-    if(shownTime!==item.time || video.seeking)video.currentTime=item.time
   }
   function mode(temporal){
     $('singleMode').setAttribute('aria-pressed',String(!temporal))
@@ -355,8 +373,7 @@ function focusTracks(data){
   menu.onchange()
   $('jump').onclick=()=>{
     const best=selectedFrames.reduce((a,b)=>a.area>=b.area?a:b)
-    video.pause()
-    video.currentTime=best.time
+    seekReview(best.time)
   }
   $('focus').hidden=false
   callback=video.requestVideoFrameCallback(watchFrame)
@@ -370,6 +387,7 @@ function clearResult(){
   if(callback!==undefined)video.cancelVideoFrameCallback(callback)
   callback=shownTime=undefined
   selectedFrames=[]
+  frameTimes=[]
   $('vehicle').replaceChildren()
   $('pulses').replaceChildren()
   showRear(null)
