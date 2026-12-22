@@ -83,43 +83,55 @@ def overlay(frame, pixels, tracks, slots, hints):
     return bar.tobytes()+canvas.tobytes()
 
 
+class RoadObserver:
+    """One continuous model and lamp history per analysis."""
+
+    def __init__(self, models, association):
+        self.models = models
+        self.bridge = DetectorTrackerBridge(models, road_tracker(association), model_alias='yolox-s',
+                                            expected_detector_id=models.model_id)
+        self.cues = CrossingHints()
+        self.lamps = RearLamps()
+        self.amber = ()
+        self.times = {'detect_track': 0., 'lanes': 0., 'indicators': 0.}
+
+    def observe(self, frame, pixels, image):
+        start = perf_counter()
+        report = self.bridge.update(frame, pixels)['tracking']
+        middle = perf_counter()
+        self.times['detect_track'] += middle-start
+        observed = [track for track in report['tracks'] if track['state'] == 'observed']
+        slots, hints = (), []
+        if self.models.lane_id is not None:
+            lanes = self.models.boundaries(frame, pixels)
+            self.times['lanes'] += perf_counter()-middle
+            if lanes.model_id != self.models.lane_id:
+                raise ValueError('lane model changed')
+            slots = lanes.slots
+            hints = self.cues.update(frame, observed, lanes)
+        start = perf_counter()
+        self.amber = measure(image, (frame.width, frame.height), observed, self.amber)
+        rear = self.lamps.update(frame, image, observed, self.amber)
+        self.times['indicators'] += perf_counter()-start
+        return report, observed, slots, hints, self.amber, rear
+
+
 def analyze_pixels(models, frames, raw, rendered, progress, association, *, native=None, source_size=None):
     import numpy as np
 
-    bridge = DetectorTrackerBridge(models, road_tracker(association), model_alias='yolox-s',
-                                   expected_detector_id=models.model_id)
-    cues = CrossingHints()
-    lamps = RearLamps()
+    observer = RoadObserver(models, association)
     rows, markers = [], []
-    times = {'detect_track': 0., 'lanes': 0., 'indicators': 0.}
     width, height = source_size or (frames[0].width, frames[0].height)
     original = native.open('rb') if native else nullcontext()
     with original as full, raw.open('rb') as stream, rendered.open('xb') as output:
         for i, frame in enumerate(frames):
             pixels = stream.read(frame.width*frame.height*3)
-            start = perf_counter()
-            report = bridge.update(frame, pixels)['tracking']
-            middle = perf_counter()
-            times['detect_track'] += middle-start
-            observed = [track for track in report['tracks'] if track['state'] == 'observed']
-            slots, hints = (), []
-            if models.lane_id is not None:
-                lanes = models.boundaries(frame, pixels)
-                times['lanes'] += perf_counter()-middle
-                if lanes.model_id != models.lane_id:
-                    raise ValueError('lane model changed')
-                slots = lanes.slots
-                hints = cues.update(frame, observed, lanes)
+            source = full.read(width*height*3) if full else pixels
+            image = np.frombuffer(source, np.uint8).reshape(height, width, 3)
+            report, observed, slots, hints, amber, rear = observer.observe(frame, pixels, image)
             for hint in hints:
                 hint['review_time'] = str(frame.time-frames[0].time)
             markers.extend(hints)
-            start = perf_counter()
-            source = full.read(width*height*3) if full else pixels
-            image = np.frombuffer(source, np.uint8).reshape(height, width, 3)
-            amber = measure(image, (frame.width, frame.height), observed,
-                            rows[-1]['amber'] if rows else ())
-            rear = lamps.update(frame, image, observed, amber)
-            times['indicators'] += perf_counter()-start
             output.write(overlay(frame, pixels, observed, slots, hints))
             rows.append({'ordinal': frame.ordinal, 'source_pts': frame.pts,
                          'review_time': str(frame.time-frames[0].time),
@@ -129,7 +141,7 @@ def analyze_pixels(models, frames, raw, rendered, progress, association, *, nati
             progress(i+1, len(frames))
         if stream.read(1) or (full and full.read(1)):
             raise ValueError('unexpected extra pixels')
-    return rows, markers, times
+    return rows, markers, observer.times
 
 
 def build(source, stage, models, tools, digest, start, end, progress, association):
@@ -191,6 +203,14 @@ def build(source, stage, models, tools, digest, start, end, progress, associatio
 
 def analyze(path, output, models, *, start='0', end=None, tools=None, progress=lambda i, n: None,
             association='strict'):
+    def review(source, stage, digest):
+        return build(source, stage, models, tools or discover_tools(), digest, start, end,
+                     progress, association)
+    return run_job(path, output, review, 'analysis.json', raw_files=True)
+
+
+def run_job(path, output, operation, report_name, *, raw_files=False):
+    """Both short review and full scan publish only after the final source check."""
     source = source_path(path)
     output = destination_path(output, source)
     parent = _identity(output.parent)[:2]
@@ -206,13 +226,13 @@ def analyze(path, output, models, *, start='0', end=None, tools=None, progress=l
 
     try:
         with source_session():
-            result = build(source, stage, models, tools or discover_tools(), digest, start, end,
-                           progress, association)
+            result = operation(source, stage, digest)
         check_owner()
-        for name in ('pixels.bgr', 'render.bgr'):
-            local_path(stage/name).unlink()
-        local_path(stage/'native.bgr').unlink(missing_ok=True)
-        with (stage/'analysis.json').open('x', encoding='utf8', newline='\n') as stream:
+        if raw_files:
+            for name in ('pixels.bgr', 'render.bgr'):
+                local_path(stage/name).unlink()
+            local_path(stage/'native.bgr').unlink(missing_ok=True)
+        with (stage/report_name).open('x', encoding='utf8', newline='\n') as stream:
             json.dump(result, stream, ensure_ascii=False, allow_nan=False)
         local_path(source)
         if before != _identity(source) or _sha256(source) != digest:
@@ -227,11 +247,12 @@ def analyze(path, output, models, *, start='0', end=None, tools=None, progress=l
             shutil.rmtree(stage)
 
 
-def model_arguments(parser):
+def model_arguments(parser, *, tracking_only_option=True):
     parser.add_argument('--tools', default='.tools', help='trusted local model root')
     parser.add_argument('--device', choices=('cpu', 'cuda'), default='cpu')
-    parser.add_argument('--tracks-only', action='store_true',
-                        help='skip lane model and crossing hints for tracking diagnostics')
+    if tracking_only_option:
+        parser.add_argument('--tracks-only', action='store_true',
+                            help='skip lane model and crossing hints for tracking diagnostics')
     parser.add_argument('--association', choices=('strict', 'mutual', 'guarded'), default='strict',
                         help='optional mutual-IoU experiment for ambiguous tracks')
     parser.add_argument('--ffmpeg-dir', type=Path)
