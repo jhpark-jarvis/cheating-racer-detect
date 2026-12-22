@@ -42,14 +42,20 @@ def _patches(image, box, others, previous):
     return result
 
 
-def measure(image, analysis_size, tracks, previous=()):
-    """Map each observed box to native BGR. Centers use fractions of that rounded box."""
+def native_boxes(image, analysis_size, tracks):
+    """Map observed detector boxes to half-open edges on the native raster."""
     height, width = image.shape[:2]
     aw, ah = analysis_size
     observed = [t for t in tracks if t['state'] == 'observed']
     boxes = [tuple(max(0, min(limit, round(value*limit/axis)))
                    for value, limit, axis in zip(t['detection_bbox'], (width, height)*2, (aw, ah)*2))
              for t in observed]
+    return observed, boxes
+
+
+def measure(image, analysis_size, tracks, previous=()):
+    """Measure amber patches. Centers use fractions of the rounded vehicle box."""
+    observed, boxes = native_boxes(image, analysis_size, tracks)
     levels = {tuple(obs['identity']): obs.get('level') for obs in previous}
     samples = []
     for i, track in enumerate(observed):
