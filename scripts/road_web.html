@@ -43,6 +43,9 @@ canvas{width:100%;display:block;border-radius:7px;background:#122a3a}
 #prediction button{margin:4px 3px 0 0;font-size:14px}
 #predictToggle[aria-pressed=true]{background:#583186;color:white}
 #predictionNote{font-weight:700;color:#583186}
+#predictMode{display:flex;gap:4px;margin:0 0 4px}
+#predictMode button{flex:1;margin:0;border:1px solid #e5e2f1;background:white;color:#4e4464}
+#predictMode button[aria-pressed=true]{background:#eee7ff;border-color:#8565b1;color:#442776}
 #light{grid-column:1/-1;background:#f5f8fa;border-radius:10px;padding:14px 16px}
 #light h2{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:4px}
 #lightState{font-size:14px;border-radius:6px;color:#425564;background:#e5ebef;padding:3px 9px}
@@ -95,8 +98,13 @@ footer{font-size:13px;color:#546b7c;margin-top:24px}
 <button id="jump">가장 크게 보이는 시점</button>
 <small id="frameNote"></small>
 <div id="prediction" hidden>
+<div id="predictMode" role="group" aria-label="후면 위치 추정 방식" hidden>
+<button id="singleMode" aria-pressed="true">단일 프레임</button>
+<button id="timeMode" aria-pressed="false">시간축 안정화</button>
+</div>
 <button id="predictJump">예측 위치 보기</button>
 <button id="predictToggle" aria-pressed="false">예측 표시 켜기</button>
+<button id="supportJump" hidden>과거 근거로 보완한 구간 보기</button>
 <small id="predictionNote"></small>
 <small>보라색 십자는 모델이 추정한 양쪽 램프 중심입니다. 실제 발광이나 후면 방향을 보장하지 않습니다.</small>
 </div>
@@ -194,13 +202,29 @@ function showLight(item,origin,lamps){
   }
   showRear(lamps,origin)
 }
+function predictionFor(sample){
+  const raw=sample?.prediction
+  return $('timeMode').getAttribute('aria-pressed')==='true'?raw?.temporal:raw
+}
+function predictionText(result){
+  if(!result)return '현재 프레임은 위치 예측 보류'
+  if(!result.centers){
+    const reason={edge:'화면 가장자리',too_small:'작은 차량',low_score:'후면 점수 부족',
+      overlap:'다른 차량과 겹침',geometry:'두 점의 배치 불일치',unstable:'위치 불안정',
+      insufficient_support:'연속 근거 부족'}[result.reason]
+    return '위치 예측 보류'+(reason?' · '+reason:'')
+  }
+  if(!result.state)return '현재 프레임에 예측 위치 있음'
+  const source=result.state==='supported'?'과거 관측 '+result.anchors+'장으로 후면 추정':'현재 후면 점수 기준 충족'
+  return source+(result.samples>1?' · 최근 '+result.samples+'장으로 위치 안정화':' · 현재 위치 사용')
+}
 function drawFocus(time){
   ctx.clearRect(0,0,canvas.width,canvas.height)
   const sample=!video.seeking && video.readyState>=2 &&
     selectedFrames.find(item=>Math.abs(item.time-time)<0.000002)
   const show=$('predictToggle').getAttribute('aria-pressed')==='true'
-  $('predictionNote').textContent=sample?.prediction?.centers?
-    '현재 프레임에 예측 위치 있음':'현재 프레임은 위치 예측 보류'
+  const prediction=predictionFor(sample)
+  $('predictionNote').textContent=predictionText(prediction)
   for(const button of $('pulses').children){
     const active=sample && time+0.000002>=+button.dataset.start && time+0.000002<+button.dataset.end
     button.setAttribute('aria-pressed',String(!!active))
@@ -217,8 +241,8 @@ function drawFocus(time){
   const scale=Math.min(canvas.width/(right-x),canvas.height/(bottom-y))
   const w=(right-x)*scale,h=(bottom-y)*scale
   ctx.drawImage(video,x,y+32,right-x,bottom-y,(canvas.width-w)/2,(canvas.height-h)/2,w,h)
-  if(show && sample.prediction?.centers){
-    for(const [u,v] of sample.prediction.centers){
+  if(show && prediction?.centers){
+    for(const [u,v] of prediction.centers){
       const x0=(canvas.width-w)/2+u*w,y0=(canvas.height-h)/2+v*h
       ctx.beginPath()
       ctx.moveTo(x0-8,y0);ctx.lineTo(x0+8,y0)
@@ -286,7 +310,8 @@ function focusTracks(data){
   for(const [id,rows] of [...tracks].sort((a,b)=>priority(b[0])-priority(a[0])||b[1].length-a[1].length)){
     const label=found(id)?' · '+states[lights.get(id).state]+' 점멸':
       priority(id)===2?' · 양쪽 적색':priority(id)===1?' · 램프 쌍':''
-    const extra=rows.some(row=>row.prediction?.centers)?' · 예측 있음':''
+    const extra=rows.some(row=>row.prediction?.temporal?.state==='supported')?' · 시간축 보완':
+      rows.some(row=>row.prediction?.centers)?' · 예측 있음':''
     menu.add(new Option('#'+id.split('/')[2]+' · '+rows.length+'프레임 · '+rows[0].source.toFixed(2)+'초부터'+label+extra,id))
   }
   const toggle=$('predictToggle')
@@ -296,18 +321,35 @@ function focusTracks(data){
     drawFocus(shownTime)
   }
   toggle.onclick=()=>display(toggle.getAttribute('aria-pressed')!=='true')
+  function seekPrediction(item){
+    video.pause()
+    display(true)
+    if(shownTime!==item.time || video.seeking)video.currentTime=item.time
+  }
+  function mode(temporal){
+    $('singleMode').setAttribute('aria-pressed',String(!temporal))
+    $('timeMode').setAttribute('aria-pressed',String(temporal))
+    const predicted=selectedFrames.filter(item=>predictionFor(item)?.centers)
+    $('predictJump').textContent=predicted.length?'첫 예측 보기 · '+predicted.length+'프레임':'위치 예측 없음'
+    $('predictJump').disabled=toggle.disabled=!predicted.length
+    $('predictJump').onclick=()=>seekPrediction(predicted[0])
+    const recovered=selectedFrames.filter(item=>item.prediction?.temporal?.state==='supported')
+    const starts=recovered.filter((item,i)=>!i || item.ordinal!==recovered[i-1].ordinal+1)
+    $('supportJump').hidden=!temporal || !starts.length
+    $('supportJump').textContent='시간축 보완 구간 이동 · '+starts.length+'곳'
+    $('supportJump').onclick=()=>{
+      const next=starts.find(item=>item.time>video.currentTime+.000002)
+      seekPrediction(next||starts[0])
+    }
+  }
+  $('singleMode').onclick=()=>{mode(false);display(!toggle.disabled)}
+  $('timeMode').onclick=()=>{mode(true);display(!toggle.disabled)}
   menu.onchange=()=>{
     selectedFrames=tracks.get(menu.value)
     showLight(lights.get(menu.value),origin,lamps.get(menu.value))
-    const predicted=selectedFrames.filter(item=>item.prediction?.centers)
     $('prediction').hidden=!data.rear_predictor || !selectedFrames.some(item=>item.prediction)
-    $('predictJump').textContent=predicted.length?'첫 예측 보기 · '+predicted.length+'프레임':'위치 예측 없음'
-    $('predictJump').disabled=toggle.disabled=!predicted.length
-    $('predictJump').onclick=()=>{
-      video.pause()
-      display(true)
-      if(shownTime!==predicted[0].time || video.seeking)video.currentTime=predicted[0].time
-    }
+    $('predictMode').hidden=!data.rear_history
+    mode(false)
     display(false)
   }
   menu.onchange()
@@ -333,6 +375,7 @@ function clearResult(){
   showRear(null)
   $('vehicle').onchange=$('jump').onclick=null
   $('predictToggle').onclick=$('predictJump').onclick=null
+  $('singleMode').onclick=$('timeMode').onclick=$('supportJump').onclick=null
   $('prediction').hidden=true
   $('focus').hidden=true
   drawFocus()
