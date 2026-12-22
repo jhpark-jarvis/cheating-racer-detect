@@ -17,6 +17,7 @@ from cheating_racer_detect.errors import AppError
 from cheating_racer_detect.paths import local_path
 from cheating_racer_detect.tools import discover_tools
 from .road_review import model_arguments
+from .road_rear import configuration
 
 MAX_UPLOAD = 128*1024**2
 PAGE = Path(__file__).with_name('road_web.html')
@@ -40,6 +41,9 @@ def worker(server, folder, start, end):
            '--association', server.association, '--start', start, str(folder/'source.mp4'), str(folder/'result')]
     if server.tracks_only:
         cmd.append('--tracks-only')
+    if server.rear_model:
+        path, digest = server.rear_model
+        cmd.extend(['--rear-model', str(path), digest])
     if end:
         cmd.extend(['--end', end])
     error = 'ANALYSIS_FAILED'
@@ -65,6 +69,7 @@ class LocalServer(ThreadingHTTPServer):
         self.device = args.device
         self.association = getattr(args, 'association', 'strict')
         self.tracks_only = getattr(args, 'tracks_only', False)
+        self.rear_model = configuration(getattr(args, 'rear_model', None))
         self.tools = local_path(args.tools)
         self.bin = discover_tools(args.ffmpeg_dir).ffmpeg.parent
         self.runner = runner

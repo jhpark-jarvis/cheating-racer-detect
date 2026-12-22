@@ -38,6 +38,11 @@ video{display:block;width:100%;background:#102433;border-radius:8px;margin-botto
 select{color:#123447;font:inherit;border:1px solid #bccdd6;border-radius:7px;background:white;width:100%;padding:10px;margin-bottom:10px}
 canvas{width:100%;display:block;border-radius:7px;background:#122a3a}
 #frameNote{font-variant-numeric:tabular-nums;display:block;margin-top:8px}
+#prediction{margin-top:12px;border-top:1px solid #e1e9ef;padding-top:8px}
+#prediction small{display:block;margin-top:4px}
+#prediction button{margin:4px 3px 0 0;font-size:14px}
+#predictToggle[aria-pressed=true]{background:#583186;color:white}
+#predictionNote{font-weight:700;color:#583186}
 #light{grid-column:1/-1;background:#f5f8fa;border-radius:10px;padding:14px 16px}
 #light h2{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:4px}
 #lightState{font-size:14px;border-radius:6px;color:#425564;background:#e5ebef;padding:3px 9px}
@@ -89,6 +94,12 @@ footer{font-size:13px;color:#546b7c;margin-top:24px}
 <select id="vehicle" aria-label="관측 차량 선택"></select>
 <button id="jump">가장 크게 보이는 시점</button>
 <small id="frameNote"></small>
+<div id="prediction" hidden>
+<button id="predictJump">예측 위치 보기</button>
+<button id="predictToggle" aria-pressed="false">예측 표시 켜기</button>
+<small id="predictionNote"></small>
+<small>보라색 십자는 모델이 추정한 양쪽 램프 중심입니다. 실제 발광이나 후면 방향을 보장하지 않습니다.</small>
+</div>
 </div>
 <div><canvas width="560" height="256" id="crop" aria-label="선택한 차량의 관측 영역"></canvas>
 <small>주황색 원은 발광 위치, 청록색 테두리는 후면 램프 후보입니다. 관측이 끊긴 프레임은 비워 둡니다.</small></div>
@@ -187,6 +198,9 @@ function drawFocus(time){
   ctx.clearRect(0,0,canvas.width,canvas.height)
   const sample=!video.seeking && video.readyState>=2 &&
     selectedFrames.find(item=>Math.abs(item.time-time)<0.000002)
+  const show=$('predictToggle').getAttribute('aria-pressed')==='true'
+  $('predictionNote').textContent=sample?.prediction?.centers?
+    '현재 프레임에 예측 위치 있음':'현재 프레임은 위치 예측 보류'
   for(const button of $('pulses').children){
     const active=sample && time+0.000002>=+button.dataset.start && time+0.000002<+button.dataset.end
     button.setAttribute('aria-pressed',String(!!active))
@@ -203,6 +217,16 @@ function drawFocus(time){
   const scale=Math.min(canvas.width/(right-x),canvas.height/(bottom-y))
   const w=(right-x)*scale,h=(bottom-y)*scale
   ctx.drawImage(video,x,y+32,right-x,bottom-y,(canvas.width-w)/2,(canvas.height-h)/2,w,h)
+  if(show && sample.prediction?.centers){
+    for(const [u,v] of sample.prediction.centers){
+      const x0=(canvas.width-w)/2+u*w,y0=(canvas.height-h)/2+v*h
+      ctx.beginPath()
+      ctx.moveTo(x0-8,y0);ctx.lineTo(x0+8,y0)
+      ctx.moveTo(x0,y0-8);ctx.lineTo(x0,y0+8)
+      ctx.lineWidth=5;ctx.strokeStyle='#230c42';ctx.stroke()
+      ctx.lineWidth=3;ctx.strokeStyle='#e4a4ff';ctx.stroke()
+    }
+  }
   for(const region of ['left','right','upper']){
     const lamp=sample.pair?.[region]
     if(!lamp)continue
@@ -228,7 +252,11 @@ function watchFrame(_,metadata){
   callback=video.requestVideoFrameCallback(watchFrame)
 }
 video.onseeking=()=>{shownTime=undefined;drawFocus()}
-video.onseeked=()=>drawFocus(shownTime)
+video.onseeked=()=>{
+  // Seeking to the already displayed first frame can omit the frame callback.
+  if(video.currentTime===0 && video.readyState>=2)shownTime=0
+  drawFocus(shownTime)
+}
 video.onloadeddata=()=>{
   if(video.currentTime===0 && !video.seeking){shownTime=0;drawFocus(0)}
 }
@@ -241,12 +269,13 @@ function focusTracks(data){
   for(const row of data.frames){
     const amber=new Map((row.amber||[]).map(item=>[item.identity.join('/'),item]))
     const pairs=new Map((row.rear_lamps||[]).map(item=>[item.identity.join('/'),item]))
+    const predictions=new Map((row.rear_predictions||[]).map(item=>[item.identity.join('/'),item]))
     for(const track of row.observed){
       const id=track.identity.join('/')
       if(!tracks.has(id))tracks.set(id,[])
       const [x,y,right,bottom]=track.detection_bbox
       tracks.get(id).push({ordinal:row.ordinal,box:track.detection_bbox,time:seconds(row.review_time),
-        amber:amber.get(id),pair:pairs.get(id),
+        amber:amber.get(id),pair:pairs.get(id),prediction:predictions.get(id),
         source:(row.source_pts-data.source_first_pts)*seconds(data.source_time_base),area:(right-x)*(bottom-y)})
     }
   }
@@ -257,12 +286,29 @@ function focusTracks(data){
   for(const [id,rows] of [...tracks].sort((a,b)=>priority(b[0])-priority(a[0])||b[1].length-a[1].length)){
     const label=found(id)?' · '+states[lights.get(id).state]+' 점멸':
       priority(id)===2?' · 양쪽 적색':priority(id)===1?' · 램프 쌍':''
-    menu.add(new Option('#'+id.split('/')[2]+' · '+rows.length+'프레임 · '+rows[0].source.toFixed(2)+'초부터'+label,id))
+    const extra=rows.some(row=>row.prediction?.centers)?' · 예측 있음':''
+    menu.add(new Option('#'+id.split('/')[2]+' · '+rows.length+'프레임 · '+rows[0].source.toFixed(2)+'초부터'+label+extra,id))
   }
+  const toggle=$('predictToggle')
+  function display(enabled){
+    toggle.setAttribute('aria-pressed',String(enabled))
+    toggle.textContent=enabled?'예측 표시 끄기':'예측 표시 켜기'
+    drawFocus(shownTime)
+  }
+  toggle.onclick=()=>display(toggle.getAttribute('aria-pressed')!=='true')
   menu.onchange=()=>{
     selectedFrames=tracks.get(menu.value)
     showLight(lights.get(menu.value),origin,lamps.get(menu.value))
-    drawFocus(shownTime)
+    const predicted=selectedFrames.filter(item=>item.prediction?.centers)
+    $('prediction').hidden=!data.rear_predictor || !selectedFrames.some(item=>item.prediction)
+    $('predictJump').textContent=predicted.length?'첫 예측 보기 · '+predicted.length+'프레임':'위치 예측 없음'
+    $('predictJump').disabled=toggle.disabled=!predicted.length
+    $('predictJump').onclick=()=>{
+      video.pause()
+      display(true)
+      if(shownTime!==predicted[0].time || video.seeking)video.currentTime=predicted[0].time
+    }
+    display(false)
   }
   menu.onchange()
   $('jump').onclick=()=>{
@@ -286,6 +332,8 @@ function clearResult(){
   $('pulses').replaceChildren()
   showRear(null)
   $('vehicle').onchange=$('jump').onclick=null
+  $('predictToggle').onclick=$('predictJump').onclick=null
+  $('prediction').hidden=true
   $('focus').hidden=true
   drawFocus()
   $('video').pause()
