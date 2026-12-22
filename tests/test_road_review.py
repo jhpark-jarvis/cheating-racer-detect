@@ -166,6 +166,9 @@ class Native(unittest.TestCase):
             path, out = root/'test.mp4', root/'run'
             images = np.full((18, 144, 1440, 3), 96, dtype='uint8')
             images[[4, 5, 11, 12], 54:58, 122:126] = (0, 160, 248)
+            for x in (116, 232):
+                images[:, 62:70, x:x+16] = (24, 32, 108)
+                images[14:17, 62:70, x:x+16] = (24, 32, 230)
             fixtures.run([TOOLS.ffmpeg, '-v', 'error', '-f', 'rawvideo', '-pix_fmt', 'bgr24',
                           '-s', '1440x144', '-r', '10', '-i', '-', '-c:v', 'libx264', '-crf', '10',
                           '-pix_fmt', 'yuv420p', path], data=images.tobytes())
@@ -177,6 +180,12 @@ class Native(unittest.TestCase):
             data = road.analyze(path, out, Car(), start='0.2')
             self.assertEqual(data['analysis_size'], [960, 96])
             self.assertEqual(data['counts']['blinking_tracks'], 1)
+            self.assertEqual(data['counts']['rear_pair_tracks'], 1)
+            self.assertEqual(data['counts']['bilateral_red_tracks'], 1)
+            pair, = data['rear_lamps']
+            self.assertEqual(pair['amber_links']['left'], ['same', 'same'])
+            self.assertEqual(pair['bilateral_red'], [dict(first='6/5', last='7/5', upper_frames=0)])
+            self.assertEqual(data['signal'], 'unknown')
             self.assertEqual(data['indicators'][0]['pulses']['left'], [['1/5', '2/5'], ['9/10', '11/10']])
             observed = [r for r in data['frames'] if 'left' in r['amber'][0]]
             self.assertEqual([r['ordinal'] for r in observed], [4, 5, 11, 12])

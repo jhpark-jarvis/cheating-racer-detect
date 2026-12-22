@@ -22,6 +22,7 @@ from cheating_racer_detect.source import inspect_source, source_session
 from cheating_racer_detect.tools import discover_tools, run_tool
 from cheating_racer_detect.tracking import Frame
 from .road_cues import CrossingHints, road_tracker
+from .road_lamps import RearLamps, summarize_lamps
 from .road_models import RoadModels
 from .road_signals import measure, summarize
 
@@ -88,6 +89,7 @@ def analyze_pixels(models, frames, raw, rendered, progress, association, *, nati
     bridge = DetectorTrackerBridge(models, road_tracker(association), model_alias='yolox-s',
                                    expected_detector_id=models.model_id)
     cues = CrossingHints()
+    lamps = RearLamps()
     rows, markers = [], []
     times = {'detect_track': 0., 'lanes': 0., 'indicators': 0.}
     width, height = source_size or (frames[0].width, frames[0].height)
@@ -116,12 +118,13 @@ def analyze_pixels(models, frames, raw, rendered, progress, association, *, nati
             image = np.frombuffer(source, np.uint8).reshape(height, width, 3)
             amber = measure(image, (frame.width, frame.height), observed,
                             rows[-1]['amber'] if rows else ())
+            rear = lamps.update(frame, image, observed, amber)
             times['indicators'] += perf_counter()-start
             output.write(overlay(frame, pixels, observed, slots, hints))
             rows.append({'ordinal': frame.ordinal, 'source_pts': frame.pts,
                          'review_time': str(frame.time-frames[0].time),
                          'detections': report['detections'], 'observed': observed,
-                         'ambiguities': report['ambiguities'], 'amber': amber,
+                         'ambiguities': report['ambiguities'], 'amber': amber, 'rear_lamps': rear,
                          'slots': [{'slot': s.slot, 'points': s.points} for s in slots]})
             progress(i+1, len(frames))
         if stream.read(1) or (full and full.read(1)):
@@ -161,12 +164,15 @@ def build(source, stage, models, tools, digest, start, end, progress, associatio
                                          native=native, source_size=source_size)
     before = perf_counter()
     indicators = summarize(rows, markers)
+    rear = summarize_lamps(rows, indicators, markers)
     times['indicators'] += perf_counter()-before
     _, denominator, last_ticks = encode_preview(stage, rendered, width, height+32, timeline, selected, tools)
     counts = {'frames': len(rows), 'detections': sum(len(r['detections']) for r in rows),
               'observed': sum(len(r['observed']) for r in rows),
               'tracks': len({tuple(t['identity']) for r in rows for t in r['observed']}),
               'blinking_tracks': sum(i['state'] != 'unknown' for i in indicators),
+              'rear_pair_tracks': sum(i['pair_frames'] > 0 for i in rear),
+              'bilateral_red_tracks': sum(bool(i['bilateral_red']) for i in rear),
               'lane_frames': sum(any(any(s['points']) for s in r['slots']) for r in rows),
               'ambiguous_components': sum(len(r['ambiguities']) for r in rows)}
     return {'schema': 'experimental-road-review-v1', 'source_sha256': digest,
@@ -179,6 +185,7 @@ def build(source, stage, models, tools, digest, start, end, progress, associatio
             'tracks_only': models.lane_id is None, 'device': models.device, 'association': association,
             'review_sha256': _sha256(stage/'review.mp4'), 'last_duration': str(Fraction(last_ticks, denominator)),
             'indicator_method': 'image-amber-v1', 'indicators': indicators,
+            'rear_lamp_method': 'red-pair-v1', 'rear_lamps': rear,
             'signal': 'unknown', 'counts': counts, 'hints': markers, 'frames': rows, 'seconds': times}
 
 
@@ -254,6 +261,7 @@ def main():
                          progress=progress, association=args.association)
         summary = {k: result[k] for k in ('tracks_only', 'counts', 'hints', 'signal', 'seconds')}
         summary['blinks'] = [i for i in result['indicators'] if i['state'] != 'unknown']
+        summary['rear_lamps'] = [i for i in result['rear_lamps'] if i['pair_frames']]
         print(json.dumps(summary))
     except AppError as error:
         print(error.code, error.message, file=sys.stderr)
