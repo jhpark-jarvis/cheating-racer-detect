@@ -30,10 +30,14 @@ def ineligible(box, width, height):
 def suggestion(score, points):
     if score < THRESHOLD:
         return {'reason': 'low_score'}
-    (lx, ly), (rx, ry) = points
-    if rx-lx < .30 or abs(ly-ry) > .15:
+    if not valid_pair(points):
         return {'reason': 'geometry'}
     return {'centers': points}
+
+
+def valid_pair(points):
+    (lx, ly), (rx, ry) = points
+    return rx-lx >= .30 and abs(ly-ry) <= .15
 
 
 class RearAdvisor:
@@ -48,14 +52,15 @@ class RearAdvisor:
         self.info = {'method': 'rear-keypoints-v1', 'sha256': digest, 'min_score': THRESHOLD,
                      'space': 'relative_to_rounded_native_box'}
 
-    def annotate(self, image, analysis_size, tracks):
+    def estimates(self, image, observed, boxes):
+        """Run the network once. Unfiltered peaks are inputs to review filters only."""
         import numpy as np
         import torch
         from .rear_model import crop_car, inputs
 
         height, width = image.shape[:2]
         records, crops, selected = [], [], []
-        for track, box in zip(*native_boxes(image, analysis_size, tracks), strict=True):
+        for track, box in zip(observed, boxes, strict=True):
             if track['identity'][1] != 2:
                 continue
             record = {'identity': track['identity'], 'native_box': list(box)}
@@ -70,5 +75,20 @@ class RearAdvisor:
             with torch.inference_mode():
                 scores, points = self.model(inputs(np.stack(crops), self.model.grid.device))
             for record, score, pair in zip(selected, scores.tolist(), points.tolist(), strict=True):
-                record.update(score=score, **suggestion(score, pair))
+                record.update(score=score, peaks=pair)
+        return records
+
+    def annotate(self, image, analysis_size, tracks, *, frame=None, history=None):
+        observed, boxes = native_boxes(image, analysis_size, tracks)
+        records = self.estimates(image, observed, boxes)
+        if history is not None:
+            if frame is None or (frame.width, frame.height) != tuple(analysis_size):
+                raise ValueError('rear frame size mismatch')
+            others = [(t['identity'], box) for t, box in zip(observed, boxes, strict=True)]
+            temporal = history.update(frame, records, others, (image.shape[1], image.shape[0]))
+            for record, result in zip(records, temporal, strict=True):
+                record['temporal'] = result
+        for record in records:
+            if 'peaks' in record:
+                record.update(suggestion(record['score'], record.pop('peaks')))
         return records
