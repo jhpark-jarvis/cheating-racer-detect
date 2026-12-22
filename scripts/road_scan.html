@@ -1,0 +1,160 @@
+<!doctype html>
+<html lang="ko">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; media-src 'self' file:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>경계 통과 검토 · CRD</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#f2f5f8;color:#122a3a;font:15px/1.6 "Malgun Gothic",sans-serif;word-break:keep-all}
+header{background:#122a3a;color:white}
+header div,main{width:min(1120px,92%);margin:auto}
+header div,.row{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap}
+header div{height:66px}header b{font:800 23px Arial;letter-spacing:1px}header span{color:#98f1c8;font:600 13px monospace}
+h1{font-size:27px;letter-spacing:-1px;margin:30px 0 0}h2{font-size:18px;margin:0}
+p,small{color:#496274}p{margin:6px 0 18px}
+#grid{display:grid;grid-template-columns:280px minmax(0,1fr);gap:18px;align-items:start}
+section,aside{background:white;border:1px solid #dae4e9;border-radius:13px;padding:18px}
+aside{max-height:78vh;overflow:auto}
+button,a{font:inherit;font-weight:bold;border:none;border-radius:7px;cursor:pointer;background:#e7f1f3;color:#0e4555;padding:9px 13px;text-decoration:none}
+button:hover,a:hover{filter:brightness(.93)}
+aside button{display:block;width:100%;text-align:left;background:#f2f6f8;margin-top:10px;border:1px solid transparent}
+aside small{display:block;font-weight:400}
+aside [aria-current=true]{background:#e0f4ee;border-color:#087564;color:#065b4d}
+#player{position:relative;margin:14px 0}
+video{display:block;width:100%;max-height:54vh;background:#102433;border-radius:8px;object-fit:contain}
+#overlay{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
+#evidence{font-weight:bold;color:#0a6559}
+#times{display:flex;flex-wrap:wrap;gap:7px;margin:12px 0}
+#times button{background:#fff0cd;color:#724000;font-variant-numeric:tabular-nums}
+#times button:first-child{background:#096b5c;color:white}
+footer{margin:20px 0 40px}footer a{padding:0;background:none;text-decoration:underline}
+[hidden]{display:none!important}
+@media(max-width:760px){#grid{grid-template-columns:1fr}aside{max-height:230px}section,aside{padding:13px}}
+</style>
+<header><div><b>CRD</b><span>LOCAL · ROAD SCAN</span></div></header>
+<main>
+<h1>경계 통과 검토</h1>
+<p id="summary"></p>
+<div id="grid" hidden>
+<aside><h2>원본 시각순</h2><nav aria-label="경계 통과 후보" id="events"></nav></aside>
+<section>
+<div class="row"><h2 id="heading"></h2><a id="clip" download>클립 저장</a></div>
+<div id="player">
+<video id="video" controls playsinline preload="auto" aria-label="선택 구간 원본 클립"></video>
+<canvas id="overlay" aria-hidden="true"></canvas>
+</div>
+<div id="evidence"></div>
+<div id="times" aria-label="원본 시각으로 이동"></div>
+<small id="coverage"></small>
+<p id="error" role="alert"></p>
+<small>버튼은 원본 시각, 플레이어는 클립 시각입니다. 초록 테두리는 경계 통과 확인 시점까지 관측한 차량입니다. 저장한 클립에는 표시가 없습니다.</small>
+</section>
+</div>
+<footer><p>화면상 차량과 차선의 상대 위치 변화입니다. 주황색 점멸이 관측되지 않아도 미점등으로 판단할 수 없습니다.</p>
+<a href="scan.json" download>분석 JSON 저장</a></footer>
+</main>
+<script id="report" type="application/json">__REPORT__</script>
+<script>
+const $=id=>document.getElementById(id),video=$('video')
+const data=JSON.parse($('report').textContent)
+function seconds(t){
+  const [n,d=1]=String(t).split('/').map(Number)
+  return n/d
+}
+const stamp=t=>seconds(t).toFixed(2)+'초'
+const direction={left:'왼쪽',right:'오른쪽'}
+const description={left_blink_candidate:'화면 왼쪽 점멸',right_blink_candidate:'화면 오른쪽 점멸',
+  both_blink_candidate:'양쪽 동시 점멸',unknown:'점멸 확인 필요'}
+$('summary').textContent=data.frames.toLocaleString('ko-KR')+'프레임 · 경계 통과 후보 '+data.hints.length+'건 · 검토 클립 '+data.clips.length+'개'
+if(!data.hints.length)$('summary').textContent+=' · 이 영상에서 검토 시점을 찾지 못했습니다.'
+else $('grid').hidden=false
+video.onerror=()=>{$('error').textContent='영상을 열지 못했습니다. 결과 폴더 안의 클립 위치를 확인하세요.'}
+const canvas=$('overlay'),ctx=canvas.getContext('2d')
+let callback,shownTime,positions=[]
+function highlight(){
+  const w=canvas.width,h=canvas.height
+  ctx.clearRect(0,0,w,h)
+  if(video.seeking||video.readyState<2)return
+  if(video.paused && Math.abs(video.currentTime-shownTime)>.15)return
+  const matches=positions.filter(([time])=>Math.abs(time-shownTime)<.000002)
+  if(matches.length!==1)return
+  const [aw,ah]=data.analysis_size
+  const [x,y,r,d]=matches[0][1]
+  const scale=Math.min(w/video.videoWidth,h/video.videoHeight)
+  const sx=scale*video.videoWidth/aw,sy=scale*video.videoHeight/ah
+  const box=[(w-sx*aw)/2+x*sx,(h-sy*ah)/2+y*sy,(r-x)*sx,(d-y)*sy]
+  ctx.strokeStyle='#122a3a';ctx.lineWidth=5;ctx.strokeRect(...box)
+  ctx.strokeStyle='#4bffd0';ctx.lineWidth=3;ctx.strokeRect(...box)
+}
+function frame(_,meta){
+  shownTime=meta.mediaTime
+  highlight()
+  callback=video.requestVideoFrameCallback(frame)
+}
+new ResizeObserver(()=>{
+  canvas.width=video.clientWidth*2
+  canvas.height=video.clientHeight*2
+  highlight()
+}).observe(video)
+// A paused seek can deliver its decoded frame before the queued seeking event.
+// Clear the drawing, never discard a matching presentation timestamp.
+video.onseeking=()=>ctx.clearRect(0,0,canvas.width,canvas.height)
+video.onseeked=()=>{
+  if(positions.some(([t])=>Math.abs(t-video.currentTime)<.000002))shownTime=video.currentTime
+  highlight()
+}
+function select(button,hint,clip){
+  for(const el of $('events').children)el.setAttribute('aria-current',String(el===button))
+  const lamps=hint.rear_lamps,indicator=hint.indicator
+  $('error').textContent=''
+  $('heading').textContent='#'+hint.identity[2]+' · '+direction[hint.direction]+' 이동 · '+stamp(hint.source_time)
+  video.pause()
+  positions=hint.positions.map(([time,box])=>[seconds(time)-seconds(clip.origin),box])
+  const start=Math.max(0,seconds(hint.source_time)-4-seconds(clip.origin))
+  if(video.getAttribute('src')!==clip.path){
+    if(callback!==undefined)video.cancelVideoFrameCallback(callback)
+    shownTime=undefined
+    video.src=clip.path
+    if(video.requestVideoFrameCallback)callback=video.requestVideoFrameCallback(frame)
+  }
+  if(Math.abs(video.currentTime-start)>.000002)video.currentTime=start
+  highlight()
+  $('clip').href=clip.path
+  $('clip').download=clip.path.split('/')[0]+'.mp4'
+  $('evidence').textContent=description[indicator.state]+' · 경계 확인 전 최대 4초'
+  $('coverage').textContent='후면 램프 쌍 후보 '+lamps.pair_frames+' / '+hint.window_frames+
+    '프레임 · 양쪽 적색 발광 '+lamps.bilateral_red.length+'구간'
+  $('times').replaceChildren()
+  function jump(label,time){
+    const btn=document.createElement('button')
+    btn.textContent=label
+    btn.onclick=()=>{
+      video.pause()
+      video.currentTime=Math.max(0,time-seconds(clip.origin))
+    }
+    $('times').append(btn)
+  }
+  jump('경계 통과 '+stamp(hint.source_time),seconds(hint.source_time))
+  const events=[]
+  for(const [side,list] of Object.entries(indicator.pulses)){
+    list.forEach(([a,b],index)=>{
+      const same=lamps.amber_links[side][index]==='same'
+      events.push([seconds(a),direction[side]+' '+stamp(a)+(same?' · 위치 일치':''),(seconds(a)+seconds(b))/2])
+    })
+  }
+  for(const [_,label,time] of events.sort((a,b)=>a[0]-b[0]))jump(label,time)
+}
+for(const clip of data.clips){
+  for(const i of clip.hint_indices){
+    const h=data.hints[i],btn=document.createElement('button'),note=document.createElement('small')
+    btn.textContent=stamp(h.source_time)+' · #'+h.identity[2]+' '+direction[h.direction]
+    note.textContent=description[h.indicator.state]
+    btn.append(note)
+    btn.onclick=()=>select(btn,h,clip)
+    $('events').append(btn)
+  }
+}
+$('events').firstElementChild?.click()
+</script>
+</html>

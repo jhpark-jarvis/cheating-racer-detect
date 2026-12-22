@@ -4,6 +4,7 @@ from collections import deque
 from decimal import Decimal
 from fractions import Fraction
 import json
+from pathlib import Path
 import subprocess
 import sys
 
@@ -76,6 +77,14 @@ def _seconds(value):
     return Decimal(value.numerator*10**12//value.denominator).scaleb(-12)
 
 
+def _index(stage, report):
+    # Local file URLs cannot fetch adjacent JSON reliably. Embed only generated data.
+    template = Path(__file__).with_suffix('.html').read_text(encoding='utf8')
+    payload = json.dumps(report, ensure_ascii=True, allow_nan=False).replace('<', r'\u003c')
+    with (stage/'index.html').open('x', encoding='utf8') as stream:
+        stream.write(template.replace('__REPORT__', payload))
+
+
 def scan(path, output, models, *, tools=None, association='strict', progress=lambda i, n: None):
     if models.lane_id is None:
         raise AppError('INVALID_ARGUMENT', '전체 영상의 경계 통과 탐색에는 차선 모델이 필요합니다.')
@@ -96,14 +105,26 @@ def scan(path, output, models, *, tools=None, association='strict', progress=lam
         def consume(i, pixels, image):
             frame = Frame(digest, video['index'], i, timeline.frames[i].pts, timeline.time_base,
                           timeline.frames[0].pts, *scaled)
-            _, _, _, events, amber, lamps = observer.observe(frame, pixels, image)
+            _, observed, _, events, amber, lamps = observer.observe(frame, pixels, image)
             while history and frame.time-history[0]['review_time'] > 4:
                 history.popleft()
-            history.append(dict(ordinal=i, review_time=frame.time, amber=amber, rear_lamps=lamps))
+            boxes = {tuple(t['identity']): t['detection_bbox'] for t in observed}
+            history.append(dict(ordinal=i, review_time=frame.time, amber=amber,
+                                rear_lamps=lamps, boxes=boxes))
             if events:
                 # Snapshot at confirmation. No evidence from later frames or the clip export.
                 indicators = summarize(history, events)
                 summarize_lamps(history, indicators, events)
+                for event in events:
+                    event['source_pts'] = frame.pts
+                    event['window_frames'] = len(history)
+                    key = tuple(event['identity'])
+                    positions = []
+                    for row in reversed(history):
+                        if key not in row['boxes']:
+                            break
+                        positions.append([str(row['review_time']), row['boxes'][key]])
+                    event['positions'] = positions[::-1]
                 hints.extend(events)
             progress(i+1, count)
 
@@ -115,14 +136,21 @@ def scan(path, output, models, *, tools=None, association='strict', progress=lam
             result = create_clip(source, a, b, stage/name, tools)
             if result['source']['sha256'] != digest:
                 raise AppError('INPUT_CHANGED', '클립 생성 도중 원본이 변경되었습니다.')
+            selection = result['media']['selection']
+            origin = Fraction(result['media']['extraction']['output_origin_source_rational']) - timeline.origin
+            for i in indices:
+                if hints[i]['source_pts'] not in selection['source_pts']:
+                    raise AppError('OUTPUT_INVALID', '추출한 클립에 검토 시점이 없습니다.')
             clips.append(dict(path=name+'/clip.mp4', first=format(a, 'f'), end=format(b, 'f'),
-                              hint_indices=indices))
-        return dict(schema='experimental-road-scan-v1', source_sha256=digest,
-                    source_stream=video['index'], source_size=list(native), analysis_size=list(scaled),
-                    source_first_pts=timeline.frames[0].pts, source_time_base=str(timeline.time_base),
-                    frames=count, models=[models.model_id, models.lane_id], device=models.device,
-                    association=association, signal='unknown', hints=hints, clips=clips,
-                    indicator_method='image-amber-v1', rear_lamp_method='red-pair-v1')
+                              origin=str(origin), hint_indices=indices))
+        report = dict(schema='experimental-road-scan-v1', source_sha256=digest,
+                      source_stream=video['index'], source_size=list(native), analysis_size=list(scaled),
+                      source_first_pts=timeline.frames[0].pts, source_time_base=str(timeline.time_base),
+                      frames=count, models=[models.model_id, models.lane_id], device=models.device,
+                      association=association, signal='unknown', hints=hints, clips=clips,
+                      indicator_method='image-amber-v1', rear_lamp_method='red-pair-v1')
+        _index(stage, report)
+        return report
 
     return run_job(path, output, process, 'scan.json')
 

@@ -53,10 +53,15 @@ class Scan(unittest.TestCase):
             self.assertTrue(all(h['rear_lamps']['pair_frames'] == 0 for h in data['hints']))
             group, = data['clips']
             self.assertEqual(group['hint_indices'], [0, 1])
+            self.assertEqual(Fraction(group['origin']), Fraction('8.2'))
+            self.assertEqual([h['window_frames'] for h in data['hints']], [41, 41])
+            self.assertEqual([h['positions'][-1][0] for h in data['hints']], ['61/5', '66/5'])
+            self.assertTrue(all(len(h['positions']) == 41 for h in data['hints']))
             self.assertEqual((Fraction(group['first']), Fraction(group['end'])),
                              (Fraction('8.2'), Fraction('15.2')))
             self.assertEqual(len(fixtures.timestamps(TOOLS, out/group['path'])), 70)
             self.assertEqual(json.loads((out/'scan.json').read_text()), data)
+            self.assertIn('crossing-0001/clip.mp4', (out/'index.html').read_text(encoding='utf8'))
             self.assertEqual(fixtures.sha256(path), before)
             self.assertFalse(list(out.rglob('*.bgr')))
             with self.assertRaises(AppError):
@@ -78,7 +83,22 @@ class Scan(unittest.TestCase):
             self.assertEqual(list(root.iterdir()), [path])
             data = road.scan(path, out, Scripted(), tools=TOOLS)
             self.assertEqual(data['clips'], [])
-            self.assertEqual(list(out.iterdir()), [out/'scan.json'])
+            self.assertEqual(set(out.iterdir()), {out/'scan.json', out/'index.html'})
+
+    def test_original_change_before_publication_discards_clips_and_html(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            path, out = self.make(root), root/'out'
+            render = road._index
+
+            def changed(stage, report):
+                render(stage, report)
+                path.write_bytes(b'changed')
+
+            with patch.object(road, '_index', side_effect=changed), self.assertRaises(AppError) as caught:
+                road.scan(path, out, MovingBoundary(), tools=TOOLS)
+            self.assertEqual(caught.exception.code, 'INPUT_CHANGED')
+            self.assertEqual(list(root.iterdir()), [path])
 
     def test_scaled_and_native_views_match_separate_vfr_decodes(self):
         with tempfile.TemporaryDirectory() as folder:
